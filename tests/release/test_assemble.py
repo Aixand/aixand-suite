@@ -374,9 +374,11 @@ class AssemblyTests(unittest.TestCase):
         image.write_bytes(b"mock dmg")
         output = self.root / "macos-output"
         output.mkdir()
-        manifest = {**self.manifest, "baseline": "12.0", "productBaselines": {"runner": {"os-version": "13.0"}}}
+        manifest = {**self.manifest, "releaseSequence": 4, "baseline": "12.0",
+                    "productBaselines": {"runner": {"os-version": "13.0"}}}
         variables = dict(vars(os))
         variables["name"] = "posix"
+        variables["environ"] = {key: value for key, value in os.environ.items() if key != "AIXAND_CLIENT_SEQUENCE"}
         with patch.object(assemble.editions, "os", SimpleNamespace(**variables)), \
              patch.object(assemble.editions.sys, "platform", "darwin"), \
              patch.object(assemble.editions, "macos_image", return_value=image) as make_image, \
@@ -384,6 +386,7 @@ class AssemblyTests(unittest.TestCase):
             installers = assemble.editions.desktop_installer(self.runtime, output, manifest, desktop, native=native)
         make_image.assert_called_once()
         self.assertIn("app", command.call_args.args[0])
+        self.assertEqual(command.call_args.kwargs["env"]["AIXAND_CLIENT_SEQUENCE"], "4")
         generated = json.loads((desktop / "src-tauri/tauri.desktop.generated.conf.json").read_text())
         self.assertEqual(generated["bundle"]["macOS"]["minimumSystemVersion"], "13.0")
         self.assertEqual(len(installers), 2)

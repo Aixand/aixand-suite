@@ -300,7 +300,10 @@ def desktop_installer(stage, directory, manifest, desktop, *, native=None):
     bundles = "nsis" if target == "windows" else "app" if target == "macos" else "deb"
     command = [str(node), str(stage / "node/node_modules/npm/bin/npm-cli.js")] if os.name == "nt" else ["npm"]
     target_args = ["--target", "x86_64-pc-windows-msvc"] if os.name == "nt" else []
-    environment = {**os.environ, "CI": "true"} if target == "macos" else None
+    environment = dict(os.environ)
+    environment.setdefault("AIXAND_CLIENT_SEQUENCE", str(manifest.get("releaseSequence", 0)))
+    if target == "macos":
+        environment["CI"] = "true"
     native_command = [str(node), str(desktop/"node_modules/@tauri-apps/cli/tauri.js"), "build"] if os.name == "nt" else [*command, "run", "desktop:build", "--"]
     subprocess.run([*native_command, *target_args, "--bundles", bundles,
         "--config", str(generated)], cwd=desktop, env=environment, check=True)
