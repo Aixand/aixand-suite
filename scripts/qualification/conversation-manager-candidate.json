@@ -1,0 +1,76 @@
+{
+  "tag": "aixand-conversation-manager/v0.1.2-beta",
+  "version": "0.1.2-beta",
+  "producerArchivesVerified": true,
+  "targets": {
+    "linux-x86_64-gnu": {
+      "archive": "aixand-conversation-manager-0.1.2-beta-linux-x86_64-gnu.tar.gz",
+      "sha256": "1adba52c93ee28f850edd84ccb6ff7c152242af43183e1ed89f43425bde128e3",
+      "size": 35424117,
+      "manifestSha256": "f10d33a3b2dd0ec691c1e24c79711428240c265809dc5556eb72fb499a4920d2",
+      "selection": "manager-suite/conversation-manager",
+      "release": "85562d844575aaed95d2f3dcdab3b19dfebbab0d1fc2460fa2a0c88d38829091",
+      "producerChecks": [
+        "final-archive-extraction",
+        "bootstrap-without-path-python",
+        "commands",
+        "installed-command-launchers",
+        "inspect",
+        "uninstall"
+      ]
+    },
+    "linux-arm64-gnu": {
+      "archive": "aixand-conversation-manager-0.1.2-beta-linux-arm64-gnu.tar.gz",
+      "sha256": "06b05078829b34b23aea0bdc1ba62328a360ac1170b18e752b13daa90566958e",
+      "size": 30568829,
+      "manifestSha256": "51af531c81323cd460a9905f3775dd115d4be8ca0fba9744d7c862fdd5d36778",
+      "selection": "manager-suite/conversation-manager",
+      "release": "7fac5599374bcb3b31210d55c5c9cf425e260b20dd9574d23329afef18629682",
+      "producerChecks": [
+        "final-archive-extraction",
+        "bootstrap-without-path-python",
+        "commands",
+        "installed-command-launchers",
+        "inspect",
+        "uninstall"
+      ]
+    },
+    "macos-arm64": {
+      "archive": "aixand-conversation-manager-0.1.2-beta-macos-arm64.tar.gz",
+      "sha256": "d7c737d26fdda11b7ff3fa8802664fa8faf90560ba9b2d3cd1532a51e88ad3aa",
+      "size": 26378688,
+      "manifestSha256": "6c32b05754a7d390d45415775ffaa5003c6b9afd68a5a814ea94fec4dbb25fc1",
+      "selection": "manager-suite/conversation-manager",
+      "release": "56bd30eb4e1d32629690cebf49a0ca0abf073c4759213fe7d78b3db723bb9905",
+      "producerChecks": [
+        "final-archive-extraction",
+        "bootstrap-without-path-python",
+        "commands",
+        "installed-command-launchers",
+        "inspect",
+        "uninstall"
+      ]
+    },
+    "windows-x86_64-msvc": {
+      "archive": "aixand-conversation-manager-0.1.2-beta-windows-x86_64-msvc.zip",
+      "sha256": "b4c772e7245d1e4ced009736891a5ba2a6cabbff5697651a802a289414afdaa2",
+      "size": 23535160,
+      "manifestSha256": "61b842c5f304d5ea69fe861633d3bec83a9e40ca0bb343bdcae4b5a195068d16",
+      "selection": "manager-suite/conversation-manager",
+      "release": "0130058e42ecfe994ab299ab05efeca20a4a523182ae9ab1531a46c356f422cc",
+      "producerChecks": [
+        "final-archive-extraction",
+        "bootstrap-without-path-python",
+        "commands",
+        "installed-command-launchers",
+        "inspect",
+        "uninstall"
+      ]
+    }
+  },
+  "macosServer": {
+    "build": "020d9d6d466e56c1b325d152838d1a2ead4b2c4e55cb484aed02b1c5210c7e6c",
+    "package": "Aixand-Server-macos-arm64-setup",
+    "packageSha256": "f46e8f445da399b2cfe4016520795c67cc8cb5aed974da1f866c9f412ccbc297"
+  }
+}

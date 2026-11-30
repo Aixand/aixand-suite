@@ -1,0 +1,43 @@
+name: Qualify Conversation Manager on alpha.4
+on:
+  push:
+    branches: [qualification/conversation-manager-alpha4]
+permissions:
+  contents: read
+jobs:
+  macos-arm64:
+    runs-on: macos-26
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3
+      - name: Qualify exact Manager package with the alpha.4 Server runtime
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          fixture=$(mktemp -d /tmp/acm-XXXXXXXX)
+          inputs="$fixture/inputs"
+          mkdir "$inputs"
+          cp scripts/qualification/conversation-manager-candidate.json "$inputs/verified-native.json"
+          read_metadata() {
+            python3 -c 'import json, sys; value=json.load(open(sys.argv[1])); print(value["macosServer"][sys.argv[2]])' "$inputs/verified-native.json" "$1"
+          }
+          package=$(read_metadata package)
+          test "$package" = Aixand-Server-macos-arm64-setup
+          gh release download server/v0.1.0-alpha.4 --repo Aixand/aixand-suite --dir "$inputs" --pattern "$package"
+          gh release download aixand-conversation-manager/v0.1.2-beta --repo Aixand/manager-suite --dir "$inputs" --pattern 'aixand-conversation-manager-0.1.2-beta-macos-arm64.tar.gz'
+          test "$(shasum -a 256 "$inputs/$package" | awk '{print $1}')" = "$(read_metadata packageSha256)"
+          chmod +x "$inputs/$package"
+          AIXAND_LOCAL_HOME="$fixture/bootstrap" AIXAND_SKIP_PATH_REGISTRATION=1 "$inputs/$package" \
+            install --directory "$fixture/application" --installation-mode isolated --configure-later --yes
+          mv "$fixture/application/runtime" "$fixture/runtime"
+          touch "$fixture/OWNED_BY_CONVERSATION_QUALIFICATION"
+          env -u GH_TOKEN "$fixture/runtime/node/bin/node" scripts/qualification/qualify-conversation-manager.mjs \
+            "$inputs" "$fixture/runtime" "$fixture" "$(read_metadata build)"
+          mkdir -p build
+          cp "$fixture/qualification.json" build/conversation-manager-qualification.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: conversation-manager-macos-arm64
+          path: build/conversation-manager-qualification.json
+          if-no-files-found: error
