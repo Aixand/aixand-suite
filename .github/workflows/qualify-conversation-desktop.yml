@@ -1,0 +1,54 @@
+name: Conversation Manager on released alpha.4
+on:
+  push:
+    branches: [qualification/conversation-desktop]
+permissions:
+  contents: read
+jobs:
+  conversation:
+    runs-on: macos-26
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        role: [desktop, server]
+    steps:
+      - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3
+        with:
+          persist-credentials: false
+      - name: Verify the exact archive and run the native product update
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AIXAND_TEST_ROLE: ${{ matrix.role }}
+        run: |
+          fixture=$(mktemp -d /tmp/cm4-XXXXXXXX)
+          fixture=$(cd "$fixture" && pwd -P)
+          inputs="$fixture/inputs"
+          mkdir "$inputs"
+          cp scripts/qualification/conversation-candidate.json "$inputs/verified-native.json"
+          metadata() { jq -er --arg role "$AIXAND_TEST_ROLE" --arg key "$1" '.applications[$role][$key]' "$inputs/verified-native.json"; }
+          package=$(metadata package)
+          gh release download "$(metadata tag)" --repo "$GITHUB_REPOSITORY" --pattern "$package" --dir "$inputs"
+          gh release download aixand-conversation-manager/v0.1.2-beta --repo Aixand/manager-suite --pattern 'aixand-conversation-manager-0.1.2-beta-macos-arm64.tar.gz' --dir "$inputs"
+          test "$(shasum -a 256 "$inputs/$package" | awk '{print $1}')" = "$(metadata sha)"
+          if [ "$AIXAND_TEST_ROLE" = desktop ]; then
+            tar -xzf "$inputs/$package" -C "$fixture"
+            codesign --verify --deep --strict "$fixture/Aixand.app"
+            mv "$fixture/Aixand.app/Contents/Resources/runtime" "$fixture/runtime"
+            mode=--preview
+          else
+            chmod +x "$inputs/$package"
+            AIXAND_LOCAL_HOME="$fixture/bootstrap" AIXAND_SKIP_PATH_REGISTRATION=1 "$inputs/$package" install --directory "$fixture/application" --installation-mode isolated --configure-later --yes
+            mv "$fixture/application/runtime" "$fixture/runtime"
+            mode=--live
+          fi
+          touch "$fixture/OWNED_BY_CONVERSATION_QUALIFICATION"
+          env -u GH_TOKEN "$fixture/runtime/node/bin/node" scripts/qualification/qualify-manager.mjs "$inputs" "$fixture/runtime" "$fixture" "$(metadata build)" "$mode"
+          mkdir -p build
+          cp "$fixture/qualification.json" build/qualification.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: conversation-macos-${{ matrix.role }}
+          path: build/qualification.json
+          if-no-files-found: error
