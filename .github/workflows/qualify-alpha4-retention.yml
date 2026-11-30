@@ -1,0 +1,63 @@
+name: Check alpha.4 native upgrade retention
+on:
+  push:
+    branches: [qualification/alpha4-retention]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  server:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.21.0'
+      - name: Authenticate the immutable macOS build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh api "repos/$REPO/actions/runs/46386056417" |
+            jq -e --arg repo "$REPO" '.head_repository.full_name == $repo and .head_sha == "d57a0f2b8942820bc05300edbdb6f4218e62935c" and .conclusion == "success" and .path == ".github/workflows/installer-editions.yml"'
+          gh api "repos/$REPO/actions/artifacts/15361869538" |
+            jq -e '.expired == false and .workflow_run.id == 46386056417'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: 15361869538
+          run-id: 46386056417
+          github-token: ${{ github.token }}
+          path: build/candidates
+      - name: Test Server upgrade with previously selected Agent Manager and Runner
+        shell: bash
+        run: |
+          scratch=$(mktemp -d /tmp/a4-retention.XXXXXXXX)
+          mkdir -p build/retention-proof
+          old=Aixand-Server-macos-arm64-setup
+          runner=runner-0.1.0-alpha.1-macos-arm64-product-handoff.tar.gz
+          old_sha=5f7312bf6e58d4e3210f38278eb4c676c34ffa121eb93fdadfcf1453e4aa48bc
+          runner_sha=cf52012fcf9ed173e14752f2ea62908aa45efa09179a5c53baf7a4e5308787a0
+          curl --fail --silent --show-error --location --output "$scratch/$old" \
+            "https://github.com/Aixand/aixand-suite/releases/download/suite/v0.1.0-alpha.3/$old"
+          curl --fail --silent --show-error --location --output "$scratch/$runner" \
+            "https://github.com/Aixand/aixand-suite/releases/download/runner/v0.1.0-alpha.1/$runner"
+          printf '%s  %s\n' "$runner_sha" "$scratch/$runner" | shasum -a 256 -c
+          tar -xzf "$scratch/$runner" -C "$scratch"
+          chmod +x "$scratch/$old"
+          codesign --verify --strict "$scratch/$old"
+          candidate=$(find build/candidates -type f -name "$old")
+          receipt=$(find build/candidates -type f -name installers.json)
+          build=$(jq -er '.editions[] | select(.role=="server") | .build' "$receipt")
+          sha=$(jq -er --arg file "$old" '.editions[] | select(.role=="server") | .installer_sha256[$file]' "$receipt")
+          node scripts/qualification/alpha4-server-retention.mjs "$scratch/$old" "$old_sha" "$candidate" "$sha" "$build" \
+            "$scratch/handoff/artifacts" "$scratch/case" build/retention-proof/server.json 2>&1 | tee build/retention-proof/server.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: alpha4-retention-macos-arm64
+          path: build/retention-proof
+          if-no-files-found: warn
+          retention-days: 30
