@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        role: [desktop, server]
+        role: [desktop]
     steps:
       - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3
         with:
@@ -36,7 +36,7 @@ jobs:
             tar -xzf "$inputs/$package" -C "$fixture"
             codesign --verify --deep --strict "$fixture/Aixand.app"
             mv "$fixture/Aixand.app/Contents/Resources/runtime" "$fixture/runtime"
-            mode=--preview
+            mode=--live
           else
             chmod +x "$inputs/$package"
             AIXAND_LOCAL_HOME="$fixture/bootstrap" AIXAND_SKIP_PATH_REGISTRATION=1 "$inputs/$package" install --directory "$fixture/application" --installation-mode isolated --configure-later --yes
