@@ -82,7 +82,8 @@ jobs:
       fail-fast: false
       # Pinned Agent/Conversation releases currently omit Intel macOS.
       matrix: ${{ fromJSON(needs.select.outputs.matrix) }}
-    runs-on: ${{ matrix.os }}
+    # The pinned Runner and orchestration archives declare a macOS 26 baseline.
+    runs-on: ${{ matrix.target == 'macos-arm64' && 'macos-26' || matrix.os }}
     defaults:
       run:
         working-directory: aixand-suite
