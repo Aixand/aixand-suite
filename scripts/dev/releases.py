@@ -25,6 +25,7 @@ from catalog import (
 from components import build as build_components, version
 from core import (
     digest,
+    filesystem_path,
     json_bytes,
     read_json,
     relative,
@@ -431,6 +432,8 @@ def validate(artifact, *, expected=None):
     root = Path(artifact).absolute()
     if root.name == MANIFEST:
         root = root.parent
+    if os.name == "nt":
+        root = filesystem_path(os.path.abspath(root))
     manifest_file = source_file(root, MANIFEST)
     if expected:
         require(
