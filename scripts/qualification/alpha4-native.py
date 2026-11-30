@@ -214,7 +214,7 @@ def main():
             assert record['releaseSequence'] == SEQUENCE and record['version'] == VERSION
             assert record['nativeUpdater']['trust']['enabled']
         with tempfile.TemporaryDirectory(prefix='a4-native-', dir='/tmp') as work:
-            fixture = Fixture(Path(work), evidence)
+            fixture = Fixture(Path(work).resolve(), evidence)
             try:
                 if role == 'server':
                     server_setup(fixture, package, record, mac)

@@ -15,10 +15,12 @@ jobs:
             name: linux-x86_64-gnu
             run: 46386051544
             artifact: 15362386041
+            role: desktop
           - os: macos-26
             name: macos-arm64
             run: 46386056417
             artifact: 15361869538
+            role: server
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -49,15 +51,16 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get -qq update
-          sudo apt-get -qq install --no-install-recommends libwebkit2gtk-4.1-0 libayatana-appindicator3-1 librsvg2-2 xvfb xauth dbus-x11 x11-utils lsof
+          sudo apt-get -qq install --no-install-recommends libwebkit2gtk-4.1-0 libayatana-appindicator3-1 librsvg2-2 libespeak-ng1 ffmpeg xvfb xauth dbus-x11 x11-utils lsof
       - name: Install, exercise, repair and remove packages
         env:
           SUITE_TARGET: ${{ matrix.name }}
+          SUITE_ROLE: ${{ matrix.role }}
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
-            sudo "$(command -v python)" -B scripts/qualification/alpha4-native.py build/candidates build/native-proof "$SUITE_TARGET"
+            sudo "$(command -v python)" -B scripts/qualification/alpha4-native.py build/candidates build/native-proof "$SUITE_TARGET" --role "$SUITE_ROLE"
           else
-            python -B scripts/qualification/alpha4-native.py build/candidates build/native-proof "$SUITE_TARGET"
+            python -B scripts/qualification/alpha4-native.py build/candidates build/native-proof "$SUITE_TARGET" --role "$SUITE_ROLE"
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
