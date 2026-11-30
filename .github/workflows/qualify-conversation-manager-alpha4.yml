@@ -16,6 +16,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           fixture=$(mktemp -d /tmp/acm-XXXXXXXX)
+          fixture=$(cd "$fixture" && pwd -P)
           inputs="$fixture/inputs"
           mkdir "$inputs"
           cp scripts/qualification/conversation-manager-candidate.json "$inputs/verified-native.json"
