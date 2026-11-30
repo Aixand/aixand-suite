@@ -13,7 +13,10 @@ evidence=$(cd "$evidence" && pwd -P)
 candidates=$(cd "$candidates" && pwd -P)
 previous=$(cd "$previous" && pwd -P)
 products=$(cd "$products" && pwd -P)
-"$python" -B "$suite/scripts/qualification/alpha5-native.py" "$candidates" "$evidence/native" "$target" --role "$role"
+retention_only=${AIXAND_TEST_RETENTION_ONLY:-0}
+if [ "$retention_only" != 1 ]; then
+    "$python" -B "$suite/scripts/qualification/alpha5-native.py" "$candidates" "$evidence/native" "$target" --role "$role"
+fi
 if [ "$role" = client ]; then exit; fi
 receipt=$(find "$candidates" -type f -name installers.json)
 metadata() { "$python" -c 'import json,sys; row=next(p for p in json.load(open(sys.argv[1]))["editions"] if p["role"]==sys.argv[2]); from functools import reduce; from operator import getitem; print(reduce(getitem, sys.argv[3:], row))' "$receipt" "$role" "$@"; }
@@ -23,15 +26,21 @@ choose() { "$python" -c 'import json,sys; row=next(p for p in json.load(open(sys
 find_asset() { find "$candidates" -type f -name "$1"; }
 fixture=$(mktemp -d /tmp/cm5-XXXXXXXX)
 fixture=$(cd "$fixture" && pwd -P)
-bundle=$(metadata archive)
 build=$(metadata build)
-archive=$(find_asset "$bundle")
-check "$archive" "$(metadata archive_sha256)"
-tar -xzf "$archive" -C "$fixture"
-touch "$fixture/OWNED_BY_CONVERSATION_QUALIFICATION"
-node="$fixture/runtime/node/bin/node"
-"$node" "$suite/scripts/qualification/qualify-manager.mjs" "$products" "$fixture/runtime" "$fixture" "$build" --preview 0.1.0-alpha.5
-cp "$fixture/qualification.json" "$evidence/manager.json"
+if [ "$retention_only" = 1 ]; then
+    node=/opt/node/bin/node
+    retention_report=retention-cached.json
+else
+    bundle=$(metadata archive)
+    archive=$(find_asset "$bundle")
+    check "$archive" "$(metadata archive_sha256)"
+    tar -xzf "$archive" -C "$fixture"
+    touch "$fixture/OWNED_BY_CONVERSATION_QUALIFICATION"
+    node="$fixture/runtime/node/bin/node"
+    "$node" "$suite/scripts/qualification/qualify-manager.mjs" "$products" "$fixture/runtime" "$fixture" "$build" --preview 0.1.0-alpha.5
+    cp "$fixture/qualification.json" "$evidence/manager.json"
+    retention_report=retention.json
+fi
 old="$previous/$(earlier "$role" filename)"
 check "$old" "$(earlier "$role" sha256)"
 runner="$previous/$(earlier runner filename)"
@@ -52,4 +61,4 @@ incoming=$(find_asset "$package")
 sha=$(metadata installer_sha256 "$package")
 check "$incoming" "$sha"
 export TMPDIR=/tmp
-"$node" "$suite/scripts/qualification/alpha5-retention.mjs" "$old" "$(earlier "$role" sha256)" "$incoming" "$sha" "$build" "$fixture/handoff/artifacts" "$fixture/upgrade" "$evidence/retention.json" "$role"
+"$node" "$suite/scripts/qualification/alpha5-retention.mjs" "$old" "$(earlier "$role" sha256)" "$incoming" "$sha" "$build" "$fixture/handoff/artifacts" "$fixture/upgrade" "$evidence/$retention_report" "$role"

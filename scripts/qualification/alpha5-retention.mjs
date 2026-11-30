@@ -31,6 +31,7 @@ const [oldInstaller, oldSha, installer, newSha, newBuild, oldRunner, directory, 
 for (const path of [oldInstaller, installer, oldRunner, directory, report]) assert.ok(path)
 assert.ok(['server', 'desktop'].includes(role))
 const desktop = role === 'desktop', mac = process.platform === 'darwin'
+const verifiedCache = process.env.AIXAND_TEST_VERIFIED_TOOL_CACHE
 if (desktop && !mac) assert.equal(process.env.AIXAND_DISPOSABLE_TEST_OS, '1', 'Desktop Linux test needs a disposable package database')
 assert.match(newBuild, /^[a-f0-9]{64}$/)
 assert.equal(await sha256(oldInstaller), oldSha)
@@ -164,9 +165,25 @@ try {
   assert.equal(candidate['agent-manager']?.version, '0.1.3-beta.1')
   assert.equal(candidate.runner?.version, '0.1.0-alpha.2')
   assert.equal(candidate['conversation-manager']?.version, '0.1.2-beta')
-  const liveFeed = JSON.parse(tools.productUpdateState(config()).envelope.payload)
+  const productionState = tools.productUpdateState(config())
+  const liveFeed = JSON.parse(productionState.envelope.payload)
   assert.equal(liveFeed.schema, 2)
-  await tools.productUpdateAction(config(), 'download', { products: ids }, toolDependencies)
+  const archives = new Map()
+  if (verifiedCache) {
+    for (const id of ids) {
+      const artifact = candidate[id].artifact
+      assert.match(artifact.sha256, /^[a-f0-9]{64}$/)
+      const file = join(verifiedCache, artifact.sha256 + '.archive')
+      assert.equal((await stat(file)).size, artifact.size)
+      assert.equal(await sha256(file), artifact.sha256)
+      archives.set(artifact.url, file)
+    }
+  }
+  const downloadDependencies = verifiedCache ? { ...toolDependencies, fetch: async url => {
+    assert.ok(archives.has(url), 'The requested tool archive was not in the signed offer')
+    return new Response(createReadStream(archives.get(url)))
+  } } : toolDependencies
+  await tools.productUpdateAction(config(), 'download', { products: ids }, downloadDependencies)
   const toolPlan = await tools.productUpdateAction(config(), 'plan', { products: ids }, toolDependencies)
   const toolConsent = { confirmed: true, revision: toolPlan.revision, restartConsent: true,
     acceptedLicenses: toolPlan.licenses.map(item => item.sha256) }
@@ -258,9 +275,14 @@ try {
   assert.match(await run(installed().commands['conversation-manager'], ['--version']), /0\.1\.2(?:b0|-beta)\b/)
   assert.match(await run(installed().runner, ['--version']), /0\.1\.0-alpha\.2/)
   await request(config(), 'auth/session')
+  // Restore only the test's catalog checkpoint. The isolated preview advanced the
+  // rollback floor beyond the public catalog, which was never changed by the test.
+  await tools.saveProductUpdateState(config(), productionState)
+  const checkedAt = Date.now()
   assert.equal((await request(config(), 'updates/products', { action: 'check' })).started, true)
-  const catalogDeadline = Date.now() + 60000
-  while (tools.productUpdateState(config()).feedSchema !== 2 && Date.now() < catalogDeadline) await delay(250)
+  const catalogDeadline = checkedAt + 60000
+  while ((tools.productUpdateState(config()).checkedAt ?? 0) < checkedAt && Date.now() < catalogDeadline) await delay(250)
+  assert.ok(tools.productUpdateState(config()).checkedAt >= checkedAt, 'The live catalog check did not finish')
   const liveCatalog = await request(config(), 'updates/products')
   const catalogState = tools.productUpdateState(config())
   const installedStatus = JSON.parse(await run(node, [join(root, 'runtime.mjs'), 'product-updates', 'status']))
@@ -276,6 +298,7 @@ try {
     previousBuild: manifest.build, build: newBuild, packageSha256: newSha,
     scope: (kind === 'deb' ? 'System package manager upgrade' : 'Native update worker')
       + ' with isolated release-preview signatures and production-signed tool archives.',
+    toolArchiveSource: verifiedCache ? 'Published archives verified against the live signed catalog' : 'Live signed catalog downloads',
     checks: passed }, null, 2) + '\n')
   console.log(passed.slice(1).join('\n'))
 } finally {
