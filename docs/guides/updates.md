@@ -19,7 +19,7 @@ applications on the workspace host.
 
 1. Open **Settings → Updates** and select **Check all updates**.
 2. Check the displayed computer, installed versions, and available versions.
-3. Select the components/tools you want to update.
+3. Select the components or tools you want to update. When a tool offers more than one eligible version, choose the version in its **Available** column.
 4. Choose **Review update**, **Review tool updates**, or **Review application update**.
 5. Read companion changes, licenses, blockers, and restart impact.
 

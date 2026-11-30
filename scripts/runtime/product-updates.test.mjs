@@ -184,3 +184,44 @@ test('a compatible tool changed by another installation is recognized without re
   assert.equal(productStatus(f.config.root, f.config.input, f.config.base).ready, true)
   assert.deepEqual(f.events, ['prepare', 'stop', 'verify', 'start'])
 })
+
+test('catalog check, exact review, download and worker install keep the selected release', async t => {
+  const f = await fixture(t)
+  const latest = { ...f.candidate, version: '1.2.0', release: hash('latest agent manager') }
+  const prior = JSON.parse(f.envelope.payload)
+  const payload = JSON.stringify({ ...prior, schema: 2, products: { 'agent-manager': [f.candidate, latest] } })
+  const envelope = { ...f.envelope, payload, signature: sign(null, Buffer.from(payload), pair.privateKey).toString('base64') }
+  const fetch = async url => {
+    assert.ok(url.endsWith('/catalog.json'))
+    return Response.json(envelope)
+  }
+  await productUpdateAction(f.config, 'check', {}, { ...f.dependencies, fetch })
+  const status = await productUpdateAction(f.config)
+  assert.equal(status.candidates['agent-manager'].release, latest.release)
+  assert.deepEqual(status.versions['agent-manager'].map(item => item.version), ['1.2.0', '1.1.0'])
+  const selected = { releases: { 'agent-manager': f.candidate.release } }
+  const plan = await productUpdateAction(f.config, 'plan', selected, f.dependencies)
+  assert.deepEqual(plan.selectedReleases, selected.releases)
+  await productUpdateAction(f.config, 'download', selected, f.dependencies)
+  const ready = await productUpdateAction(f.config, 'plan', selected, f.dependencies)
+  assert.equal(ready.ready, true)
+  await productUpdateAction(f.config, 'install', { confirmed: true, revision: ready.revision, acceptedLicenses: [], restartConsent: true }, f.dependencies)
+  await runProductUpdateWorker(f.config, await f.job(), { ...f.dependencies, outsideLifecycle: true })
+  const updated = await productUpdateAction(f.config)
+  assert.equal(updated.inventory.products['agent-manager'].version, '1.1.0')
+  await assert.rejects(productUpdateAction(f.config, 'check', {}, { ...f.dependencies, fetch: async url => {
+    assert.ok(url.endsWith('/catalog.json'))
+    return new Response(null, { status: 503 })
+  } }), /503/)
+})
+
+test('an unpublished catalog falls back to the existing signed feed', async t => {
+  const f = await fixture(t), requests = []
+  await productUpdateAction(f.config, 'check', {}, { ...f.dependencies, fetch: async url => {
+    requests.push(url.split('/').at(-1))
+    return url.endsWith('/catalog.json') ? new Response(null, { status: 503 }) : Response.json(f.envelope)
+  } })
+  assert.deepEqual(requests, ['catalog.json', 'latest.json'])
+  assert.deepEqual((await productUpdateAction(f.config)).versions, {})
+  await assert.rejects(productUpdateAction(f.config, 'plan', { releases: { 'agent-manager': f.candidate.release } }, f.dependencies), /verified product catalog/)
+})

@@ -4,11 +4,11 @@ import { useCallback, useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { authRequest } from '../auth/client'
 
-type Component = { availableVersion?: string; action?: string; version: string | null; name?: string; scope?: string; updatable?: boolean; reason?: string | null; requires?: Record<string, string> }
+type Component = { release?: string; availableVersion?: string; action?: string; version: string | null; name?: string; scope?: string; updatable?: boolean; reason?: string | null; requires?: Record<string, string> }
 type Update = { available: boolean; message?: string; error?: string | null; daily?: boolean; automaticDownload?: boolean; checkedAt?: number | null;
-  phase?: string; requested?: string[]; candidates?: Record<string, Component>; updateAvailable?: boolean;
+  phase?: string; requested?: string[]; versions?: Record<string, { version: string; release: string; selectable: boolean; qualified: boolean }[]>; candidates?: Record<string, Component>; updateAvailable?: boolean;
   installed?: { version: string; role: string }; release?: { version: string }; host?: { name: string }; completed?: string[]; recoveryRequired?: boolean; inventory?: { components?: Record<string, Component>; products?: Record<string, Component> } }
-type Plan = { revision: string; ready: boolean; licenses: { id?: string; product?: string; text?: string; url?: string; sha256: string }[]; shared?: boolean;
+type Plan = { selectedReleases?: Record<string, string>; revision: string; ready: boolean; licenses: { id?: string; product?: string; text?: string; url?: string; sha256: string }[]; shared?: boolean;
   candidates: Record<string, Component>; requested: string[]; blockers: { name?: string; reason?: string }[];
   unsupported: { id: string; action: string }[]; restartRequired: boolean }
 async function request<T>(method: 'GET' | 'POST' = 'GET', body?: unknown, suffix = ''): Promise<T> {
@@ -33,6 +33,7 @@ function UpdateGroup({ products = false, application = false, preferences, onSum
   const [value, setValue] = useState<Update | null>(null), [error, setError] = useState(''), [busy, setBusy] = useState(false)
   const [connectionError, setConnectionError] = useState('')
   const [plan, setPlan] = useState<Plan | null>(null), [consent, setConsent] = useState(false)
+  const [selectedReleases, setSelectedReleases] = useState<Record<string, string>>({})
   const [selected, setSelected] = useState<string[] | null>(null), [restart, setRestart] = useState(false)
   useEffect(() => {
     let alive = true
@@ -49,12 +50,21 @@ function UpdateGroup({ products = false, application = false, preferences, onSum
   }
   async function review() {
     setBusy(true); setError(''); setConsent(false); setRestart(false)
-    try { setPlan(await request<Plan>('POST', { action: 'plan', ...(!application && selected ? { [selectionKey]: selected } : {}) }, suffix)) }
+    const selection = catalogOffers
+      ? { releases: Object.fromEntries(chosenIds.map(id => [id, releaseFor(id)])) }
+      : !application && selected ? { [selectionKey]: selected } : {}
+    try { setPlan(await request<Plan>('POST', { action: 'plan', ...selection }, suffix)) }
     catch (error) { setError(error instanceof Error ? error.message : String(error)) }
     finally { setBusy(false) }
   }
   const candidateIds = application ? value?.updateAvailable ? ['server'] : [] : Object.keys(value?.candidates || {})
   const choices = candidateIds.length ? candidateIds : value?.requested || []
+  const catalogOffers = products && Object.keys(value?.versions ?? {}).length > 0
+  function releaseFor(id: string) {
+    const chosen = value?.versions?.[id]?.find(version => version.selectable && version.release === selectedReleases[id])
+    return chosen?.release ?? value?.candidates?.[id]?.release
+  }
+  const chosenIds = (selected ?? value?.requested ?? candidateIds).filter(id => candidateIds.includes(id) && releaseFor(id))
   const working = busy || value?.recoveryRequired === true || ['downloading', 'preparing', 'installing', 'restarting'].includes(value?.phase || '')
   const installed: Record<string, Component> = application ? value?.installed ? { server: { name: value.installed.role === 'desktop' ? 'Desktop application' : 'Server application', version: value.installed.version } } : {} : (products ? value?.inventory?.products : value?.inventory?.components) || {}
   const name = (id: string) => installed[id]?.name || id
@@ -76,7 +86,14 @@ function UpdateGroup({ products = false, application = false, preferences, onSum
               setSelected(event.target.checked ? [...current, id] : current.filter(item => item !== id)); setPlan(null); setConsent(false)
             }} />{name(id)}</label> : name(id)}
           {products && <span className="settings-update-item-note">{item.reason || (item.scope === 'shared' ? 'Shared with other applications' : 'Private to this workspace')}</span>}
-        </th><td data-label="Installed">{item.version || 'Not managed here'}</td><td data-label="Available">{(application ? value?.updateAvailable ? value.release?.version : undefined : value?.candidates?.[id]?.version || item.availableVersion) || '—'}</td></tr>)}
+        </th><td data-label="Installed">{item.version || 'Not managed here'}</td><td data-label="Available">{products && value?.versions?.[id]?.length ? <select aria-label={`Available versions for ${name(id)}`}
+          disabled={working || !value.candidates?.[id]} value={releaseFor(id) ?? ''}
+          onChange={event => { setSelectedReleases(current => ({ ...current, [id]: event.target.value })); setPlan(null); setConsent(false) }}>
+          {!value.candidates?.[id] && <option value="">No eligible update</option>}
+          {value.versions[id].map(version => <option key={version.release} value={version.release} disabled={!version.selectable}>
+            {version.version}{!version.qualified ? ' (unverified for this build)' : !version.selectable ? ' (unavailable for update)' : ''}
+          </option>)}
+        </select> : (application ? value?.updateAvailable ? value.release?.version : undefined : value?.candidates?.[id]?.version || item.availableVersion) || '—'}</td></tr>)}
         {!Object.keys(installed).length && <tr><td colSpan={3} className="settings-update-empty">{value ? 'No managed items reported on this computer.' : 'Loading installed versions…'}</td></tr>}
       </tbody></table></div>
       <p role="status">{value?.message || (value ? 'Choose components or check for updates.' : 'Checking the installed update service…')}</p>
@@ -103,8 +120,8 @@ function UpdateGroup({ products = false, application = false, preferences, onSum
     </fieldset>}
     <div className="settings-update-actions">
       {!application && choices.length > 1 && <Button variant="ghost" disabled={working} onPress={() => { setSelected(choices); setPlan(null); setConsent(false) }}>Select all compatible {products ? 'tools' : 'components'}</Button>}
-      <Button variant="ghost" disabled={!value?.available || working} onPress={() => { setSelected(null); void action({ action: 'check' }) }}>{application ? 'Check application updates' : products ? 'Check for tool updates' : 'Check for updates'}</Button>
-      {choices.length > 0 && <Button disabled={!value?.available || working || selected?.length === 0} onPress={() => void review()}>{application ? 'Review application update' : products ? 'Review tool updates' : 'Review update'}</Button>}
+      <Button variant="ghost" disabled={!value?.available || working} onPress={() => { setSelected(null); setSelectedReleases({}); void action({ action: 'check' }) }}>{application ? 'Check application updates' : products ? 'Check for tool updates' : 'Check for updates'}</Button>
+      {choices.length > 0 && <Button disabled={!value?.available || working || (catalogOffers ? chosenIds.length === 0 : selected?.length === 0)} onPress={() => void review()}>{application ? 'Review application update' : products ? 'Review tool updates' : 'Review update'}</Button>}
     </div>
     {plan && <div className="settings-update-plan" role="region" aria-label={application ? 'Review application update' : products ? 'Review tool updates' : 'Review server update'}>
       <h3>Review before installing</h3>
@@ -115,7 +132,7 @@ function UpdateGroup({ products = false, application = false, preferences, onSum
       {plan.shared && <p>These changes apply to shared tools used by other applications. Other active consumers may block installation.</p>}
       {plan.licenses.map(row => <details key={row.sha256}><summary>{row.id || row.product} license</summary>{row.url && <a href={row.url} target="_blank" rel="noreferrer">Read license</a>}{row.text && <pre className="settings-update-license">{row.text}</pre>}</details>)}
       <Button disabled={working || plan.unsupported.length > 0 || !Object.keys(plan.candidates).length}
-        onPress={() => void action({ action: 'download', ...(!application ? { [selectionKey]: plan.requested } : {}) })}>{application ? 'Download application update' : products ? 'Download selected tool updates' : 'Download selected updates'}</Button>
+        onPress={() => void action({ action: 'download', ...(!application ? plan.selectedReleases ? { releases: plan.selectedReleases } : { [selectionKey]: plan.requested } : {}) })}>{application ? 'Download application update' : products ? 'Download selected tool updates' : 'Download selected updates'}</Button>
       <Switch label={application ? 'I agree to the displayed application licenses and tool changes' : products ? 'I agree to the displayed tool licenses and companion updates' : 'I agree to the displayed licenses and companion updates'} checked={consent} onChange={event => setConsent(event.target.checked)} />
       <Switch label={application ? 'I approve the application restart impact' : products ? 'I approve the reviewed tool restart impact' : 'I approve the reviewed restart impact'} checked={restart} onChange={event => setRestart(event.target.checked)} />
       <Button disabled={!plan.ready || !consent || !restart || working || plan.blockers.length > 0 || plan.unsupported.length > 0 || value?.phase !== 'downloaded'}

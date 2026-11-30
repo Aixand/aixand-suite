@@ -23,5 +23,11 @@ test('offline product signing creates verifiable feeds and refuses unqualified p
     const qualification = join(root, 'unqualified.json')
     await writeFile(qualification, JSON.stringify({ schema: 1, kind: 'product-update-qualification', verified: false }))
     await assert.rejects(prepareProductFeed({ ...descriptor, products: [{ id: 'runner', qualification }] }, key, join(root, 'rejected')), /qualification/)
+    const catalogOutput = join(root, 'catalog')
+    await prepareProductFeed({ ...descriptor, schema: 2 }, key, catalogOutput)
+    const catalog = JSON.parse(await readFile(join(catalogOutput, 'aixand-suite-products/linux-x86_64-gnu/catalog.candidate.json'), 'utf8'))
+    assert.equal(validateProductFeed(catalog, { enabled: true, origin: descriptor.origin,
+      keys: { [result.keyId]: pair.publicKey.export({ type: 'spki', format: 'pem' }) } },
+      { target: descriptor.target, schema: 2 }).schema, 2)
   } finally { await rm(root, { recursive: true, force: true }) }
 })

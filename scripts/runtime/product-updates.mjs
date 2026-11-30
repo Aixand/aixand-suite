@@ -6,7 +6,7 @@ import { promisify } from 'node:util'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { productLocation, processBirth } from './products.mjs'
-import { productDefinitions, validateProductFeed, planProductUpdates, compareProductVersions } from './product-feed.mjs'
+import { productDefinitions, validateProductFeed, planProductUpdates, planCatalogProductUpdates, compareProductVersions } from './product-feed.mjs'
 import { privateProductPath, productObjectPath, selectedProductAssembly, readProductSelection, productSelectionPath } from './product-selection.mjs'
 import { atomicJson, downloadArtifact, verifyArtifact } from './updates.mjs'
 import { withRequestLock, reserveActivation } from './activation.mjs'
@@ -78,7 +78,25 @@ export function productUpdateInventory(config) {
 }
 
 function verifiedFeed(config, state, inventory) {
-  return validateProductFeed(state.envelope, trustAt(config), { target: inventory.target, floor: state.floor, previousDigest: state.feedDigest })
+  const schema = state.feedSchema ?? 1
+  return validateProductFeed(state.envelope, trustAt(config), { target: inventory.target, floor: state.floor, previousDigest: state.feedDigest, schema })
+}
+function productOffers(feed) {
+  return Object.entries(feed.products).map(([id, value]) => [id, feed.schema === 2 ? value : [value]])
+}
+function recommendedOffers(inventory, offers) {
+  return Object.fromEntries(offers.flatMap(([id, items]) => {
+    const best = items.filter(item => selectable(inventory, id, item))
+      .sort((a, b) => compareProductVersions(b.version, a.version))[0]
+    return best ? [[id, best]] : []
+  }))
+}
+function selectedReleases(inventory, feed, ids) {
+  const candidates = recommendedOffers(inventory, productOffers(feed))
+  return Object.fromEntries(ids.map(id => {
+    must(Object.hasOwn(candidates, id), 'No eligible product release: ' + id)
+    return [id, candidates[id].release]
+  }))
 }
 export async function productEngine(config, args) {
   const env = { ...config.env, ...config.input, PIP_NO_INDEX: '1', UV_OFFLINE: '1', PYTHONDONTWRITEBYTECODE: '1' }
@@ -120,11 +138,15 @@ export async function stageProductPlan(config, plan, dependencies = {}) {
 }
 
 export async function currentProductUpdatePlan(config, state, dependencies = {}) {
-  const inventory = productUpdateInventory(config), feed = verifiedFeed(config, state, inventory)
+  const inventory = productUpdateInventory(config)
+  const feed = verifiedFeed(config, state, inventory)
   const lifecycle = await owningLifecycle(dependencies)
   const [current, blockers] = await Promise.all([lifecycle.status(config), lifecycle.updateBlockers(config)])
-  const plan = planProductUpdates(inventory, feed, state.requested,
-    { blockers, scope: { root: resolve(config.root), base: resolve(config.base) }, running: current.services.some(s => ['running', 'starting', 'stopping'].includes(s.state)) })
+  const context = { blockers, scope: { root: resolve(config.root), base: resolve(config.base) },
+    running: current.services.some(s => ['running', 'starting', 'stopping'].includes(s.state)) }
+  const plan = feed.schema === 2
+    ? planCatalogProductUpdates(inventory, feed, state.releases ?? selectedReleases(inventory, feed, state.requested), context)
+    : planProductUpdates(inventory, feed, state.requested, context)
   if (!['downloaded', 'preparing'].includes(state.phase) || !Object.entries(plan.candidates).every(([id, item]) =>
     existsSync(productObjectPath(config.base, id, item.artifact.manifestSha256))
     && existsSync(join(productUpdateDirectory(config), 'downloads', item.artifact.sha256 + '.archive')))) return { ...plan, ready: false }
@@ -157,12 +179,18 @@ export async function productUpdateAction(config, action = 'status', input = {},
     const state = productUpdateState(config), inventory = productUpdateInventory(config), trust = trustAt(config)
     const available = trust.enabled === true && Boolean(inventory.target && /^[a-f0-9]{64}$/.test(inventory.build || ''))
     if (action === 'status') {
-      let candidates = {}, error = state.error || null
+      let candidates = {}, versions = {}, error = state.error || null
       if (available && state.envelope) {
         try {
-          const offered = verifiedFeed(config, state, inventory).products
-          candidates = Object.fromEntries(Object.entries(offered).filter(([id, item]) => selectable(inventory, id, item)))
-          for (const [id, item] of Object.entries(offered)) {
+          const feed = verifiedFeed(config, state, inventory)
+          const offers = productOffers(feed)
+          candidates = recommendedOffers(inventory, offers)
+          if (feed.schema === 2) versions = Object.fromEntries(offers.map(([id, items]) => [id, items.map(item => ({
+            version: item.version, release: item.release, selectable: selectable(inventory, id, item),
+            qualified: item.compatibleBuilds.includes(inventory.build),
+          })).sort((a, b) => compareProductVersions(b.version, a.version))]))
+          for (const [id, items] of offers) {
+            const item = candidates[id] ?? [...items].sort((a, b) => compareProductVersions(b.version, a.version))[0]
             const installed = inventory.products[id]
             if (!installed || installed.release === item.release && !installed.needsReview) continue
             installed.availableVersion = item.version
@@ -172,7 +200,7 @@ export async function productUpdateAction(config, action = 'status', input = {},
         catch (e) { error = e.message }
       }
       return { available, inventory, phase: state.phase, requested: state.phase === 'completed' ? [] : state.requested, checkedAt: state.checkedAt, daily: state.daily,
-        automaticDownload: state.automaticDownload, candidates, updateAvailable: Object.keys(candidates).length > 0,
+        automaticDownload: state.automaticDownload, candidates, versions, releases: state.releases, updateAvailable: Object.keys(candidates).length > 0,
         completed: state.completed || [], currentProduct: state.currentProduct, error, recoveryRequired: state.recoveryRequired === true,
         message: available ? error || ({ preparing: 'Preparing tool updates.', installing: 'Updating ' + (productDefinitions[state.currentProduct]?.name || 'selected tools') + '.', restarting: 'Restarting the workspace.' })[state.phase]
           || state.message || 'Choose product updates to review.' : 'Product update feeds are not enabled for this installation.' }
@@ -186,30 +214,53 @@ export async function productUpdateAction(config, action = 'status', input = {},
         for (const key of ['daily', 'automaticDownload']) if (input[key] !== undefined) { must(typeof input[key] === 'boolean', 'Invalid product update preference.'); state[key] = input[key] }
       } else if (action === 'check' || action === 'due') {
         if (action === 'due' && (!state.daily || Date.now() - (state.checkedAt || 0) < 86400000)) return { skipped: true }
-        const url = trust.origin + '/aixand-suite-products/' + inventory.target + '/latest.json'
-        const response = await (dependencies.fetch || fetch)(url, { redirect: 'error', signal: AbortSignal.timeout(30000) })
+        const url = trust.origin + '/aixand-suite-products/' + inventory.target
+        const fetchFeed = name => (dependencies.fetch || fetch)(url + '/' + name, {
+          redirect: 'error', signal: AbortSignal.timeout(30000),
+        })
+        let schema = 2, response = await fetchFeed('catalog.json')
+        if ([404, 503].includes(response.status) && state.feedSchema !== 2) {
+          await response.body?.cancel()
+          schema = 1
+          response = await fetchFeed('latest.json')
+        }
         must(response.ok, 'Product update check failed (HTTP ' + response.status + ').')
         const blocks = []; let length = 0
         for await (const block of response.body) { length += block.length; must(length <= 1500000, 'Product feed exceeds size limit.'); blocks.push(block) }
         const text = Buffer.concat(blocks).toString('utf8')
-        const envelope = JSON.parse(text), feed = validateProductFeed(envelope, trust, { target: inventory.target, floor: state.floor, previousDigest: state.feedDigest })
+        const envelope = JSON.parse(text), feed = validateProductFeed(envelope, trust, { target: inventory.target, schema,
+          floor: schema === (state.feedSchema ?? 1) ? state.floor : 0,
+          previousDigest: schema === (state.feedSchema ?? 1) ? state.feedDigest : undefined })
+        const offers = productOffers(feed)
         const selection = readProductSelection(config.base)
         let compatibilityChanged = false
         for (const [id, item] of Object.entries(selection.assemblies)) {
-          const candidate = feed.products[id]
+          const candidate = offers.find(([product]) => product === id)?.[1]
+            .find(item => item.release === inventory.products[id]?.release)
           if (candidate?.release === inventory.products[id]?.release && candidate.artifact.manifestSha256 === item.manifestSha256
               && candidate.compatibleBuilds.includes(inventory.build) && JSON.stringify(candidate.compatibleBuilds) !== JSON.stringify(item.compatibleBuilds)) {
             item.compatibleBuilds = candidate.compatibleBuilds; compatibilityChanged = true
           }
         }
         if (compatibilityChanged) await atomicJson(productSelectionPath(config.base), selection)
-        Object.assign(state, { envelope, floor: feed.sequence, feedDigest: feed.digest, checkedAt: Date.now(), phase: 'available', error: null,
-          requested: Object.entries(feed.products).filter(([id, item]) => selectable(inventory, id, item)).map(([id]) => id) })
+        const recommended = recommendedOffers(inventory, offers)
+        const requested = Object.keys(recommended)
+        const releases = schema === 2 ? Object.fromEntries(requested.map(id => [id, recommended[id].release])) : undefined
+        Object.assign(state, { envelope, feedSchema: schema, floor: feed.sequence, feedDigest: feed.digest,
+          checkedAt: Date.now(), phase: 'available', error: null, requested, releases })
         await saveProductUpdateState(config, state)
         state.message = state.requested.length ? 'Compatible tool updates are available.' : 'No compatible tool updates are available.'
         if (state.automaticDownload && state.requested.length) { const plan = await currentProductUpdatePlan(config, state, dependencies); await stageProductPlan(config, plan, dependencies); state.phase = 'downloaded' }
       } else if (action === 'plan' || action === 'download') {
-        if (input.products) state.requested = input.products
+        must(!(input.products && input.releases), 'Choose product IDs or exact releases.')
+        if (input.releases) {
+          must(state.feedSchema === 2, 'Exact release selection requires a verified product catalog.')
+          state.releases = input.releases
+          state.requested = Object.keys(input.releases)
+        } else if (input.products) {
+          state.requested = input.products
+          state.releases = undefined
+        }
         const plan = await currentProductUpdatePlan(config, state, dependencies)
         if (action === 'plan') { await saveProductUpdateState(config, state); return plan }
         state.phase = 'downloading'; await saveProductUpdateState(config, state)

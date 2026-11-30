@@ -65,7 +65,8 @@ aixand-server product-update install --select agent-manager --restart-consent
 | Component feed | Schema 2, /aixand-suite-components/ROLE/TARGET/latest.json; binds role, target and component identity |
 | Component closure | Exact companion release hashes, not version labels; runtime-bound components also pin the application runtime build |
 | Component activation | Verified immutable workspace objects selected without editing the sealed app. Other owners require native installer, product engine or consumer rebuild; generic runtime install refuses them |
-| Product feed | Schema 1, product aixand-suite-products, /aixand-suite-products/TARGET/latest.json; validity ≤31 days |
+| Product catalog | Schema 2 at /aixand-suite-products/TARGET/catalog.json presents qualified versions per tool. Review sends exact release hashes. |
+| Legacy product feed | Schema 1 at /aixand-suite-products/TARGET/latest.json remains available for older clients and for first checks before a catalog is published. Both formats have validity ≤31 days. |
 | Product identity | Canonical archive/manifest SHA-256, release ID, inline licenses, exact companions and qualified Suite runtime-build hashes |
 | Product engine | Owns stores, command conflicts, collection pins and active consumers. Use bundled engine, never downloaded bootstrap scripts |
 | Selection | Immutable installer catalog is baseline; config/product-selection.json selects verified software/product-updates/objects. Repair uses selected artifacts |
