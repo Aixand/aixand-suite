@@ -41,11 +41,12 @@ const port = async () => {
   await new Promise(ready => server.close(ready))
   return String(n)
 }
+const tempRoot = process.platform === 'darwin' ? '/tmp' : temp
 const env = {
   PATH: process.platform === 'win32' ? join(process.env.SystemRoot, 'System32') : '/usr/bin:/bin',
   ...(process.platform === 'win32' ? { SystemRoot: process.env.SystemRoot } : {}),
   HOME: home, USERPROFILE: home, LOCALAPPDATA: join(home, 'AppData/Local'), APPDATA: join(home, 'AppData/Roaming'),
-  TMPDIR: temp, TMP: temp, TEMP: temp, AIXAND_LOCAL_HOME: workspace, AIXAND_LOCAL_PORT: await port(),
+  TMPDIR: tempRoot, TMP: tempRoot, TEMP: tempRoot, AIXAND_LOCAL_HOME: workspace, AIXAND_LOCAL_PORT: await port(),
   AIXAND_LOCAL_CARRIER_PORT: await port(), AIXAND_SKIP_PATH_REGISTRATION: '1', AIXAND_SHARED_PRODUCT_PREFIX: join(work, 'unused-products'),
 }
 for (const key of Object.keys(process.env)) if (/^(AIXAND_|UNDERCURRENT_|RUNNER_|CARRIER_|(AGENT|CONVERSATION|MCP|PROMPT|SKILL)_MANAGER_|XDG_)/.test(key)
