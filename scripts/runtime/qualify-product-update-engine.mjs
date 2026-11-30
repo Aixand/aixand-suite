@@ -76,15 +76,22 @@ export async function qualifyProductEngine(options) {
   const candidateBytes = await readFile(join(root, 'products/artifacts/runner/release-manifest.json')), nextManifest = JSON.parse(candidateBytes)
   const catalog = JSON.parse(await readFile(join(root, 'products/catalog.json'), 'utf8')), row = catalog.assemblies.find(row => row.id === 'runner')
   assert.notEqual(oldManifest.products.runner.version, nextManifest.products.runner.version)
-  const payload = JSON.stringify({ schema: 1, product: 'aixand-suite-products', target: catalog.target, sequence: 1,
-    issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 86400000).toISOString(), products: { runner: {
-      selection: 'runner', version: nextManifest.products.runner.version, release: nextManifest.products.runner.release, compatibleBuilds: [manifest.build], requires: {},
-      licenses: row.licenses, artifact: { url: trust.origin + '/aixand-suite-products/' + catalog.target + '/runner/candidate.archive',
-        sha256: options['new-sha256'], size: (await stat(archive)).size, manifestSha256: hash(candidateBytes) } } } })
+  const candidate = {
+    selection: 'runner', version: nextManifest.products.runner.version, release: nextManifest.products.runner.release, compatibleBuilds: [manifest.build], requires: {},
+    licenses: row.licenses, artifact: { url: trust.origin + '/aixand-suite-products/' + catalog.target + '/runner/candidate.archive',
+      sha256: options['new-sha256'], size: (await stat(archive)).size, manifestSha256: hash(candidateBytes) },
+  }
+  const payload = JSON.stringify({ schema: 2, product: 'aixand-suite-products', target: catalog.target, sequence: 1,
+    issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 86400000).toISOString(), products: { runner: [candidate] } })
   const envelope = options['native-feed'] ? JSON.parse(await readFile(resolve(options['native-feed']), 'utf8'))
     : { schema: 1, keyId: 'qualification', payload, signature: sign(null, Buffer.from(payload), pair.privateKey).toString('base64') }
+  const feedName = JSON.parse(envelope.payload).schema === 2 ? '/catalog.json' : '/latest.json'
   const events = []; let running = true, jobFile
-  const dependencies = { fetch: async url => url.endsWith('/latest.json') ? new Response(JSON.stringify(envelope)) : new Response(Readable.toWeb(createReadStream(archive))),
+  const dependencies = { fetch: async url => {
+    if (url.endsWith(feedName)) return new Response(JSON.stringify(envelope))
+    if (url.endsWith('/catalog.json') || url.endsWith('/latest.json')) return new Response(null, { status: 404 })
+    return new Response(Readable.toWeb(createReadStream(archive)))
+  },
     lifecycle: { status: async () => ({ services: [{ state: running ? 'running' : 'stopped' }] }), updateBlockers: async () => [],
       prepareUpdate: async () => { events.push('prepare') }, stop: async () => { running = false; events.push('stop') },
       start: async () => { assert.ok((await commandVersion()).includes(nextManifest.products.runner.version)); running = true; events.push('restart-fixture') } },
