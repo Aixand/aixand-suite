@@ -1,0 +1,56 @@
+{
+  "linux-x86_64-gnu": {
+    "desktop": {
+      "filename": "aixand-suite-0.1.0-alpha.4-linux-x64.deb",
+      "sha256": "7efb4c9859d714b97e71c9e80f139cf185def2d0778fb92c97798b20cd145cd3",
+      "size": 574732038,
+      "format": "deb"
+    },
+    "server": {
+      "filename": "Aixand-Server-linux-x86_64-setup",
+      "sha256": "a9153dbd92c0b59334c3eb031f30596aa18c21d867cf34cb6b55611530a4820b",
+      "size": 572710136,
+      "format": "native-setup"
+    },
+    "runner": {
+      "filename": "runner-0.1.0-alpha.1-linux-x86_64-gnu-product-handoff.tar.gz",
+      "sha256": "d77e94c09eacb34867a4627b91271bef7d1f2f5a0ed1e9c45ae164b51afaffb8"
+    }
+  },
+  "macos-arm64": {
+    "desktop": {
+      "filename": "aixand-suite-0.1.0-alpha.4-macos-arm64.dmg",
+      "sha256": "8b580e286fba8eeda4bd6da94732c2c0c6b0b0954809c714972cab707eb2d14d",
+      "size": 553958292,
+      "format": "dmg"
+    },
+    "server": {
+      "filename": "Aixand-Server-macos-arm64-setup",
+      "sha256": "f46e8f445da399b2cfe4016520795c67cc8cb5aed974da1f866c9f412ccbc297",
+      "size": 441610096,
+      "format": "native-setup"
+    },
+    "runner": {
+      "filename": "runner-0.1.0-alpha.1-macos-arm64-product-handoff.tar.gz",
+      "sha256": "cf52012fcf9ed173e14752f2ea62908aa45efa09179a5c53baf7a4e5308787a0"
+    }
+  },
+  "windows-x86_64-msvc": {
+    "desktop": {
+      "filename": "aixand-suite-0.1.0-alpha.4-windows-x64-setup.exe",
+      "sha256": "b65810629f1b114b94f71361f7395b91a88064d2980e0d619c83e77d08b4eee5",
+      "size": 257970886,
+      "format": "exe"
+    },
+    "server": {
+      "filename": "aixand-server-0.1.0-alpha.4-windows-x64-setup.exe",
+      "sha256": "ff32f306a303cd4e1aea84565ae946f9ef88550ed3b2f570505fa309ae92d321",
+      "size": 527652352,
+      "format": "exe"
+    },
+    "runner": {
+      "filename": "runner-0.1.0-alpha.1-windows-x86_64-msvc-product-handoff.tar.gz",
+      "sha256": "db875ddf66c9cd1ae7ab840c4cdfcc9c8f2fc7aae5f36ae53b84acbc677ee8f1"
+    }
+  }
+}

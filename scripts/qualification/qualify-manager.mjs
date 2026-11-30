@@ -14,6 +14,7 @@ const read = async file => JSON.parse(await readFile(file, 'utf8'))
 const [candidateDirectory, runtimeDirectory, scratch, expectedBuild, mode] = process.argv.slice(2)
 const resume = mode === '--resume-verified-preflight'
 const live = mode === '--live'
+const longPath = mode === '--long-path'
 const version = process.argv[7] ?? '0.1.0-alpha.4'
 const work = await realpath(scratch), runtime = await realpath(runtimeDirectory), candidate = resolve(candidateDirectory)
 await access(join(work, 'OWNED_BY_CONVERSATION_QUALIFICATION'))
@@ -35,7 +36,7 @@ const digest = createHash('sha256')
 for await (const chunk of createReadStream(archive)) digest.update(chunk)
 assert.equal(digest.digest('hex'), verified.sha256)
 
-const workspace = join(work, 'workspace'), home = join(work, 'home'), temp = join(work, 'tmp')
+const workspace = join(work, longPath ? 'manager-workspace' : 'workspace'), home = join(work, 'home'), temp = join(work, 'tmp')
 for (const folder of [workspace, home, temp]) {
   if (resume) await access(folder)
   else await mkdir(folder)
@@ -47,7 +48,7 @@ const port = async () => {
   await new Promise(ready => server.close(ready))
   return String(n)
 }
-const tempRoot = process.platform === 'darwin' ? '/tmp' : temp
+const tempRoot = process.platform === 'win32' ? temp : '/tmp'
 const env = {
   PATH: process.platform === 'win32' ? join(process.env.SystemRoot, 'System32') : '/usr/bin:/bin',
   ...(process.platform === 'win32' ? { SystemRoot: process.env.SystemRoot } : {}),
@@ -150,6 +151,11 @@ try {
     assert.ok(candidate.compatibleBuilds.includes(manifest.build))
   }
   await updater.productUpdateAction(config(), 'download', { releases }, dependencies)
+  if (longPath) {
+    assert.equal(process.platform, 'win32')
+    const staged = productSelection.productObjectPath(workspace,id,verified.manifestSha256)
+    assert.ok(join(staged,'objects','0'.repeat(64)).length > 260, 'Expected an artifact object path beyond MAX_PATH')
+  }
   const plan = await request('updates/products', { action: 'plan', releases })
   assert.ok(plan.ready && plan.restartRequired)
   assert.deepEqual(plan.selectedReleases, releases)
@@ -175,7 +181,7 @@ try {
   assert.equal(await readFile(cmConfig, 'utf8'), marker)
   assert.equal((await read(join(runtime, 'manifest.json'))).build, manifest.build)
   await writeFile(join(work, 'qualification.json'), JSON.stringify({
-    passed: true, transport: live ? 'production' : 'preview', target: catalog.target, role: manifest.installation.role, build: manifest.build,
+    passed: true, longPath, transport: live ? 'production' : 'preview', target: catalog.target, role: manifest.installation.role, build: manifest.build,
     candidate: proof.version, packageSha256: verified.sha256, release: verified.release,
     ...(resume ? { verifierVariant: 'Candidate Windows extended-length path fix exercised in a disposable runtime.' } : {}),
     checks: ['signed exact release selection', 'native product worker', 'manager-only selection', 'manager command upgraded',

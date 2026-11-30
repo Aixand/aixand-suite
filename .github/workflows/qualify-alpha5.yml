@@ -1,0 +1,56 @@
+name: Qualify exact alpha.5 installers
+on:
+  push:
+    branches: [qualification/conversation-desktop]
+    paths: [.github/workflows/qualify-alpha5.yml, 'scripts/qualification/alpha5-*', scripts/qualification/qualify-alpha5.sh]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  macos:
+    runs-on: macos-26
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      matrix:
+        role: [desktop, client, server]
+    steps:
+      - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
+        with:
+          python-version: '3.12.10'
+      - name: Authenticate and fetch the exact macOS candidate build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: '46426780686'
+        shell: bash
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" |
+            jq -e --arg repo "$GITHUB_REPOSITORY" '.head_repository.full_name==$repo and .head_sha=="2d471e0b72809a6844a2e614b7337246d6602208" and .conclusion=="success" and .path==".github/workflows/installer-editions.yml"'
+          archive=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts" |
+            jq -er '.artifacts[] | select(.expired==false and .name=="aixand-desktop-client-server-macOS-ARM64") | .name')
+          gh run download "$RUN_ID" --name "$archive" --dir build/candidates
+      - name: Exercise installed application, product update and upgrade retention
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROLE: ${{ matrix.role }}
+        shell: bash
+        run: |
+          mkdir -p build/previous build/manager build/proof
+          if [ "$ROLE" != client ]; then
+            old=$(jq -er --arg role "$ROLE" '.["macos-arm64"][$role].filename' scripts/qualification/alpha4-inputs.json)
+            runner=$(jq -er '.["macos-arm64"].runner.filename' scripts/qualification/alpha4-inputs.json)
+            gh release download suite/v0.1.0-alpha.4 --pattern "$old" --dir build/previous
+            gh release download runner/v0.1.0-alpha.1 --pattern "$runner" --dir build/previous
+            cp scripts/qualification/conversation-candidate.json build/manager/verified-native.json
+            gh release download aixand-conversation-manager/v0.1.2-beta --repo Aixand/manager-suite --pattern aixand-conversation-manager-0.1.2-beta-macos-arm64.tar.gz --dir build/manager
+          fi
+          env -u GH_TOKEN bash scripts/qualification/qualify-alpha5.sh macos-arm64 "$ROLE" build/candidates build/previous build/manager build/proof
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: alpha5-macos-${{ matrix.role }}
+          path: build/proof
+          if-no-files-found: warn
