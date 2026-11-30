@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts/release'))
 from hosted import export
 from artifacts import digest_file
+from components import inventory, load_catalog
 from installer_hub import installer_index, download_notes
 
 spec = importlib.util.spec_from_file_location('hub_github_release', ROOT / 'scripts/release/github-release.py')
@@ -18,7 +19,12 @@ spec.loader.exec_module(github)
 
 
 class InstallerHubTests(unittest.TestCase):
-    def inputs(self, root):
+    def setUp(self):
+        self.catalog = load_catalog(ROOT)
+        self.suite_version = self.catalog['suite']['version']
+        self.suite_tag = 'suite/v' + self.suite_version
+
+    def inputs(self, root, version):
         records = []
         for role in ('desktop', 'client', 'server'):
             for target in ('linux-x86_64-gnu', 'macos-arm64', 'windows-x86_64-msvc'):
@@ -26,7 +32,7 @@ class InstallerHubTests(unittest.TestCase):
                 package = root / f'{role}-{target}-setup{extension}'
                 package.write_bytes(f'fixture {role} {target}'.encode())
                 proof = {'schemaVersion': 1, 'kind': 'suite-application-qualification', 'role': role,
-                         'version': '0.1.0-alpha.3', 'target': target, 'build': 'a' * 40, 'sequence': 3,
+                         'version': version, 'target': target, 'build': 'a' * 40, 'sequence': 3,
                          'packageSha256': digest_file(package), 'passed': True,
                          'checks': {'nativeInstall': True, 'ownership': True, 'recovery': True, 'uninstallPreservesData': True}}
                 evidence = root / 'proof.json'
@@ -39,8 +45,8 @@ class InstallerHubTests(unittest.TestCase):
     def test_collects_nine_exact_installers_with_complete_download_table(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            records = self.inputs(root)
-            github.native_exports(root / 'inputs', root / 'out', 'suite/v0.1.0-alpha.3', 'a' * 40)
+            records = self.inputs(root, self.suite_version)
+            github.native_exports(root / 'inputs', root / 'out', self.suite_tag, 'a' * 40)
             index = json.loads((root / 'out/INSTALLERS.json').read_text())
             self.assertEqual(len(index['installers']), 9)
             for item in index['installers']:
@@ -48,27 +54,28 @@ class InstallerHubTests(unittest.TestCase):
             self.assertEqual(len((root / 'out/INSTALLERS-SHA256SUMS').read_text().splitlines()), 9)
             composition = json.loads((root / 'out/composition.json').read_text())
             self.assertEqual(len(composition['components']), 9)
-            notes = download_notes(installer_index(records, 'suite/v0.1.0-alpha.3'))
+            notes = download_notes(installer_index(records, self.suite_tag))
             self.assertEqual(notes.count('https://github.com/'), 9)
             for title in ('Aixand Suite', 'Aixand Client', 'Aixand Server'):
                 self.assertIn(title, notes)
             with self.assertRaisesRegex(ValueError, 'all nine'):
-                installer_index(records[:-1], 'suite/v0.1.0-alpha.3')
+                installer_index(records[:-1], self.suite_tag)
             with self.assertRaisesRegex(ValueError, 'all nine'):
-                installer_index(records[:-1] + records[:1], 'suite/v0.1.0-alpha.3')
+                installer_index(records[:-1] + records[:1], self.suite_tag)
 
     def test_missing_role_cannot_publish_incomplete_suite_hub(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            self.inputs(root)
+            self.inputs(root, self.suite_version)
             with self.assertRaisesRegex(ValueError, 'all nine'):
-                github.native_exports(root / 'inputs/desktop', root / 'out', 'suite/v0.1.0-alpha.3', 'a' * 40)
+                github.native_exports(root / 'inputs/desktop', root / 'out', self.suite_tag, 'a' * 40)
 
     def test_individual_client_release_stays_separate(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            self.inputs(root)
-            github.native_exports(root / 'inputs/client', root / 'out', 'client/v0.1.0-alpha.3', 'a' * 40)
+            version = inventory(ROOT, self.catalog)['desktop']['version']
+            self.inputs(root, version)
+            github.native_exports(root / 'inputs/client', root / 'out', 'client/v' + version, 'a' * 40)
             self.assertFalse((root / 'out/INSTALLERS.json').exists())
             self.assertEqual(len(json.loads((root / 'out/composition.json').read_text())['components']), 3)
 
