@@ -1,0 +1,68 @@
+name: Qualify alpha.4 installer candidates
+on:
+  push:
+    branches: [qualification/alpha4-native]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  installers:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            name: linux-x86_64-gnu
+            run: 46386051544
+            artifact: 15362386041
+          - os: macos-26
+            name: macos-arm64
+            run: 46386056417
+            artifact: 15361869538
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
+        with:
+          python-version: '3.12.10'
+      - name: Authenticate the immutable build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN: ${{ matrix.run }}
+          BUILD_ARTIFACT: ${{ matrix.artifact }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh api "repos/$REPO/actions/runs/$BUILD_RUN" |
+            jq -e --arg repo "$REPO" '.head_repository.full_name == $repo and .head_sha == "d57a0f2b8942820bc05300edbdb6f4218e62935c" and .conclusion == "success" and .path == ".github/workflows/installer-editions.yml"'
+          gh api "repos/$REPO/actions/artifacts/$BUILD_ARTIFACT" |
+            jq -e --arg run "$BUILD_RUN" '.expired == false and (.workflow_run.id | tostring) == $run'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ matrix.artifact }}
+          run-id: ${{ matrix.run }}
+          github-token: ${{ github.token }}
+          path: build/candidates
+      - name: Install Linux native test dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install --no-install-recommends libwebkit2gtk-4.1-0 libayatana-appindicator3-1 librsvg2-2 xvfb xauth dbus-x11 x11-utils lsof
+      - name: Install, exercise, repair and remove packages
+        env:
+          SUITE_TARGET: ${{ matrix.name }}
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo "$(command -v python)" -B scripts/qualification/alpha4-native.py build/candidates build/native-proof "$SUITE_TARGET"
+          else
+            python -B scripts/qualification/alpha4-native.py build/candidates build/native-proof "$SUITE_TARGET"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: alpha4-native-proof-${{ matrix.name }}
+          path: build/native-proof/
+          if-no-files-found: warn
+          retention-days: 30
