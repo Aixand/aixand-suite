@@ -1,7 +1,7 @@
-// Use production delivery for the old tool updates and an isolated signing key
+// Use production delivery for the existing tool updates and an isolated signing key
 // for the unpublished alpha.4 application and compatibility preview.
 import assert from 'node:assert/strict'
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { cp, mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
@@ -27,8 +27,11 @@ async function port() {
   return String(number)
 }
 
-const [oldInstaller, oldSha, installer, newSha, newBuild, oldRunner, directory, report] = process.argv.slice(2)
+const [oldInstaller, oldSha, installer, newSha, newBuild, oldRunner, directory, report, role = 'server'] = process.argv.slice(2)
 for (const path of [oldInstaller, installer, oldRunner, directory, report]) assert.ok(path)
+assert.ok(['server', 'desktop'].includes(role))
+const desktop = role === 'desktop', mac = process.platform === 'darwin'
+if (desktop && !mac) assert.equal(process.env.AIXAND_DISPOSABLE_TEST_OS, '1', 'Desktop Linux test needs a disposable package database')
 assert.match(newBuild, /^[a-f0-9]{64}$/)
 assert.equal(await sha256(oldInstaller), oldSha)
 assert.equal(await sha256(installer), newSha)
@@ -48,8 +51,27 @@ Object.assign(process.env, options)
 const run = async (program, args) => (await exec(program, args, {
   env: options, cwd: work, timeout: 900_000, maxBuffer: 4 * 1024 ** 2,
 })).stdout.trim()
-await run(resolve(oldInstaller), ['install', '--directory', app, '--configure-later', '--installation-mode', 'isolated', '--yes'])
-const root = join(app, 'runtime'), node = join(root, 'node/bin/node')
+let root = join(app, 'runtime'), application
+if (!desktop) {
+  await run(resolve(oldInstaller), ['install', '--directory', app, '--configure-later', '--installation-mode', 'isolated', '--yes'])
+  const record = await json(join(app, 'server-installation.json'))
+  options.AIXAND_LOCAL_PORT = String(record.port)
+  options.AIXAND_LOCAL_CARRIER_PORT = String(record.carrierPort)
+} else if (mac) {
+  const mount = join(work, 'mount'), installedApp = join(work, 'Aixand.app')
+  await mkdir(mount)
+  await run('/usr/bin/hdiutil', ['attach', '-readonly', '-nobrowse', '-mountpoint', mount, resolve(oldInstaller)])
+  try { await run('/usr/bin/ditto', [join(mount, 'Aixand.app'), installedApp]) }
+  finally { await run('/usr/bin/hdiutil', ['detach', mount]) }
+  await run('/usr/bin/codesign', ['--verify', '--deep', '--strict', installedApp])
+  const executable = await run('/usr/libexec/PlistBuddy', ['-c', 'Print CFBundleExecutable', join(installedApp, 'Contents/Info.plist')])
+  application = join(installedApp, 'Contents/MacOS', executable)
+  root = join(installedApp, 'Contents/Resources/runtime')
+} else {
+  await run('/usr/bin/dpkg', ['-i', resolve(oldInstaller)])
+  root = '/usr/lib/Aixand/runtime'
+}
+const node = join(root, 'node/bin/node')
 const fromRuntime = name => import(pathToFileURL(join(root, name)).href)
 const runtime = await fromRuntime('runtime.mjs')
 const products = await fromRuntime('products.mjs')
@@ -60,11 +82,8 @@ const launcher = await fromRuntime('component-launcher.mjs')
 const manifest = await json(join(root, 'manifest.json'))
 assert.equal(manifest.version, '0.1.0-alpha.3')
 assert.notEqual(manifest.build, newBuild)
-const record = await json(join(app, 'server-installation.json'))
-options.AIXAND_LOCAL_PORT = String(record.port)
-options.AIXAND_LOCAL_CARRIER_PORT = String(record.carrierPort)
 const config = () => runtime.configuration(root, options)
-let active = false, cookie, csrf
+let active = false, cookie, csrf, relaunchedPid
 const installed = () => products.installedProductTools(root, options, base)
 const marker = join(base, 'retained')
 const password = 'Qualification fixture password 6294!'
@@ -168,17 +187,21 @@ try {
   }
   const sequence = Date.now(), issuedAt = new Date(sequence).toISOString(), expiresAt = new Date(sequence + 86400000).toISOString()
   const version = '0.1.0-alpha.4', pathVersion = version + '.r' + sequence
-  const url = trust.origin + '/aixand-server/' + pathVersion + '/' + 'Aixand-Server-setup'
+  const product = desktop ? 'aixand-desktop' : 'aixand-server'
+  const kind = desktop ? mac ? 'macos-app' : 'deb' : 'server-setup'
+  const extension = desktop ? mac ? '.tar.gz' : '.deb' : ''
+  const target = native.artifactTarget() + (kind === 'deb' ? '-deb' : '')
+  const url = trust.origin + '/' + product + '/' + pathVersion + '/Aixand-qualification' + extension
   const preview = signPreview({
-    schema: 1, product: 'aixand-server', apiProtocol: 1, version, pathVersion, sequence,
+    schema: 1, product, apiProtocol: 1, version, pathVersion, sequence,
     issuedAt, publishedAt: issuedAt, expiresAt, notes: 'Isolated qualification fixture',
-    artifacts: { [native.artifactTarget()]: { url, kind: 'server-setup', size: (await stat(installer)).size,
+    artifacts: { [target]: { url, kind, size: (await stat(installer)).size,
       sha256: newSha, build: newBuild, releaseSequence: 4, licenses: [],
       products: catalog.assemblies.flatMap(row => Object.entries(row.products).map(([id, item]) =>
         ({ id, version: item.version, release: item.release }))) } },
   })
   const transfer = { fetch: async requested => {
-    if (requested === trust.origin + '/aixand-server/latest.json') return new Response(JSON.stringify(preview))
+    if (requested === trust.origin + '/' + product + '/latest.json') return new Response(JSON.stringify(preview))
     assert.equal(requested, url)
     return new Response(createReadStream(installer))
   } }
@@ -202,9 +225,25 @@ try {
   const selected = await native.productSelectionSnapshot(base)
   assert.deepEqual(selected.assemblies, ids)
   console.log('The alpha.3 updater accepted the isolated compatibility preview for both selected tools.')
-  await native.launchUpdate(config(), { confirmed: true, revision: plan.revision,
-    acceptedLicenses: plan.licenses.map(item => item.sha256) })
-  await complete(() => native.updateStatus(config()), 'complete')
+  const releaseLicenses = plan.licenses.map(item => item.sha256)
+  if (kind === 'deb') {
+    await runtime.prepareUpdate(config())
+    await runtime.stop(config())
+    await run('/usr/bin/dpkg', ['-i', resolve(installer)])
+    await run(node, [join(root, 'runtime.mjs'), 'setup', 'install',
+      JSON.stringify({ repair: true, acceptedLicenses: releaseLicenses })])
+    await run(node, [join(root, 'runtime.mjs'), 'start'])
+  } else {
+    const consent = { confirmed: true, revision: plan.revision, acceptedLicenses: releaseLicenses }
+    if (desktop) {
+      const closing = spawn('/bin/sleep', ['1'])
+      await new Promise((ready, fail) => { closing.once('spawn', ready); closing.once('error', fail) })
+      Object.assign(consent, { application, parentPid: closing.pid })
+    }
+    await native.launchUpdate(config(), consent)
+    const finished = await complete(() => native.updateStatus(config()), 'complete')
+    relaunchedPid = finished.relaunchedPid
+  }
   const incoming = await json(join(root, 'manifest.json'))
   assert.equal(incoming.version, version)
   assert.equal(incoming.build, newBuild)
@@ -215,16 +254,25 @@ try {
   assert.equal(await run(installed().commands.agent, ['--version']), '0.1.3b1')
   assert.match(await run(installed().runner, ['--version']), /0\.1\.0-alpha\.2/)
   await request(config(), 'auth/session')
-  const liveCatalog = await request(config(), 'updates/products', { action: 'check' })
+  await request(config(), 'updates/products', { action: 'check' })
+  const liveCatalog = await request(config(), 'updates/products')
+  const catalogState = tools.productUpdateState(config())
   assert.equal(liveCatalog.inventory.build, newBuild)
   assert.equal(liveCatalog.error, null)
-  passed.push('The real Server updater retained authentication, tool selections, profile and saved session on alpha.4')
-  passed.push('The new Server read the live signed product catalog')
-  await writeFile(report, JSON.stringify({ verified: true, role: 'server', target: catalog.target,
+  assert.equal(catalogState.feedSchema, 2)
+  assert.ok(Object.hasOwn(trust.keys, catalogState.envelope.keyId))
+  passed.push('The upgraded application retained authentication, tool selections, profile and saved session on alpha.4')
+  passed.push('The upgraded application read the live signed product catalog')
+  await writeFile(report, JSON.stringify({ verified: true, role, target: catalog.target,
     previousBuild: manifest.build, build: newBuild, packageSha256: newSha,
-    scope: 'Native upgrade with isolated release-preview signatures and real production-signed tool archives.',
+    scope: (kind === 'deb' ? 'System package manager upgrade' : 'Native update worker')
+      + ' with isolated release-preview signatures and production-signed tool archives.',
     checks: passed }, null, 2) + '\n')
   console.log(passed.slice(1).join('\n'))
 } finally {
+  if (relaunchedPid) {
+    try { process.kill(relaunchedPid, 'SIGTERM') }
+    catch (error) { if (error.code !== 'ESRCH') console.error(error.message) }
+  }
   if (active) await run(node, [join(root, 'runtime.mjs'), 'stop']).catch(error => console.error(error.message))
 }

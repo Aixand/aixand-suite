@@ -6,9 +6,13 @@ permissions:
   actions: read
   contents: read
 jobs:
-  server:
+  upgrades:
     runs-on: macos-26
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        role: [server, desktop]
     steps:
       - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3
         with:
@@ -16,6 +20,9 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24.21.0'
+      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
+        with:
+          python-version: '3.12.10'
       - name: Authenticate the immutable macOS build
         env:
           GH_TOKEN: ${{ github.token }}
@@ -31,33 +38,51 @@ jobs:
           run-id: 46386056417
           github-token: ${{ github.token }}
           path: build/candidates
-      - name: Test Server upgrade with previously selected Agent Manager and Runner
+      - name: Test upgrade with previously selected Agent Manager and Runner
+        env:
+          ROLE: ${{ matrix.role }}
         shell: bash
         run: |
           scratch=$(mktemp -d /tmp/a4-retention.XXXXXXXX)
           mkdir -p build/retention-proof
-          old=Aixand-Server-macos-arm64-setup
           runner=runner-0.1.0-alpha.1-macos-arm64-product-handoff.tar.gz
-          old_sha=5f7312bf6e58d4e3210f38278eb4c676c34ffa121eb93fdadfcf1453e4aa48bc
           runner_sha=cf52012fcf9ed173e14752f2ea62908aa45efa09179a5c53baf7a4e5308787a0
+          if [ "$ROLE" = server ]; then
+            old=Aixand-Server-macos-arm64-setup
+            old_sha=5f7312bf6e58d4e3210f38278eb4c676c34ffa121eb93fdadfcf1453e4aa48bc
+            name="$old"
+          else
+            old=Aixand-Suite-0.1.0-alpha.3-macos-arm64.dmg
+            old_sha=02e226c48a88bcbde9b9c835f4937bc64a46072d7538e844760e0462339c53a6
+            name=Aixand-0.1.0-alpha.4-arm64.app.tar.gz
+          fi
           curl --fail --silent --show-error --location --output "$scratch/$old" \
             "https://github.com/Aixand/aixand-suite/releases/download/suite/v0.1.0-alpha.3/$old"
           curl --fail --silent --show-error --location --output "$scratch/$runner" \
             "https://github.com/Aixand/aixand-suite/releases/download/runner/v0.1.0-alpha.1/$runner"
           printf '%s  %s\n' "$runner_sha" "$scratch/$runner" | shasum -a 256 -c
           tar -xzf "$scratch/$runner" -C "$scratch"
-          chmod +x "$scratch/$old"
-          codesign --verify --strict "$scratch/$old"
-          candidate=$(find build/candidates -type f -name "$old")
+          candidate=$(find build/candidates -type f -name "$name")
           receipt=$(find build/candidates -type f -name installers.json)
-          build=$(jq -er '.editions[] | select(.role=="server") | .build' "$receipt")
-          sha=$(jq -er --arg file "$old" '.editions[] | select(.role=="server") | .installer_sha256[$file]' "$receipt")
-          node scripts/qualification/alpha4-server-retention.mjs "$scratch/$old" "$old_sha" "$candidate" "$sha" "$build" \
-            "$scratch/handoff/artifacts" "$scratch/case" build/retention-proof/server.json 2>&1 | tee build/retention-proof/server.log
+          build=$(jq -er --arg role "$ROLE" '.editions[] | select(.role==$role) | .build' "$receipt")
+          sha=$(jq -er --arg role "$ROLE" --arg file "$name" '.editions[] | select(.role==$role) | .installer_sha256[$file]' "$receipt")
+          printf '%s  %s\n' "$sha" "$candidate" | shasum -a 256 -c
+          if [ "$ROLE" = server ]; then
+            chmod +x "$scratch/$old"
+            codesign --verify --strict "$scratch/$old"
+          else
+            dmg_name=$(jq -er '.editions[] | select(.role=="desktop") | .installers[] | select(endswith(".dmg"))' "$receipt")
+            dmg_sha=$(jq -er --arg file "$dmg_name" '.editions[] | select(.role=="desktop") | .installer_sha256[$file]' "$receipt")
+            dmg=$(find build/candidates -type f -name "$dmg_name")
+            printf '%s  %s\n' "$dmg_sha" "$dmg" | shasum -a 256 -c
+            python -B scripts/qualification/alpha4-macos-bundle.py "$dmg" "$candidate" "$build" build/retention-proof/bundle.json
+          fi
+          node scripts/qualification/alpha4-retention.mjs "$scratch/$old" "$old_sha" "$candidate" "$sha" "$build" \
+            "$scratch/handoff/artifacts" "$scratch/case" build/retention-proof/result.json "$ROLE" 2>&1 | tee build/retention-proof/test.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: alpha4-retention-macos-arm64
+          name: alpha4-retention-macos-arm64-${{ matrix.role }}
           path: build/retention-proof
           if-no-files-found: warn
           retention-days: 30
