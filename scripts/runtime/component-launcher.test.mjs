@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -11,10 +12,7 @@ test('Windows helper payload has one case-insensitive system root key', () => {
   const launch = windowsComponentLaunch({ config: { base: '/workspace', input: {
     SystemRoot: 'C:\\Windows', SYSTEMROOT: 'C:\\Windows',
   }, env: {} }, job: '/job', operation, worker: '/worker' })
-  const script = Buffer.from(launch.args.at(-1), 'base64').toString('utf16le')
-  const registration = JSON.parse(Buffer.from(script.match(/FromBase64String\('([^']+)'\)/)[1], 'base64'))
-  const workerScript = Buffer.from(registration.args.split(' ').at(-1), 'base64').toString('utf16le')
-  const payload = JSON.parse(Buffer.from(workerScript.match(/FromBase64String\('([^']+)'\)/)[1], 'base64'))
+  const payload = JSON.parse(launch.payload)
   const names = Object.keys(payload.env).map(name => name.toLowerCase())
   assert.equal(new Set(names).size, names.length)
   assert.equal(payload.env.SystemRoot, 'C:\\Windows')
@@ -35,6 +33,25 @@ test('helper environment excludes inherited manager paths and Windows launch ret
   assert.match(script, /Interactive/)
   assert.doesNotMatch(script, /live\/accounts|UNRELATED_SECRET/)
   assert.throws(() => windowsComponentLaunch({ config, operation: 'invalid' }), /identity/)
+})
+
+test('Windows launches keep a long environment out of both command lines and verify the staged payload', () => {
+  const path = 'C:/Program Files/Provider/bin;'.repeat(600)
+  const launch = windowsComponentLaunch({ config: { base: '/workspace', input: { PATH: path }, env: {} },
+    job: '/workspace/updates/jobs/' + operation + '/job.json', operation, worker: '/worker' })
+  const registrationScript = Buffer.from(launch.args.at(-1), 'base64').toString('utf16le')
+  const registration = JSON.parse(Buffer.from(registrationScript.match(/FromBase64String\('([^']+)'\)/)[1], 'base64'))
+  const workerScript = Buffer.from(registration.args.split(' ').at(-1), 'base64').toString('utf16le')
+  const encodedFile = workerScript.match(/FromBase64String\('([^']+)'\)/)[1]
+  const digest = createHash('sha256').update(launch.payload).digest('hex').toUpperCase()
+
+  assert.ok(launch.program.length + launch.args.join(' ').length < 32767)
+  assert.ok(launch.program.length + registration.args.length < 32767)
+  assert.equal(Buffer.from(encodedFile, 'base64').toString(), launch.payloadFile)
+  assert.ok(workerScript.includes(digest))
+  assert.ok(workerScript.indexOf('ComputeHash($bytes)') < workerScript.indexOf('ConvertFrom-Json'))
+  assert.equal(JSON.parse(launch.payload).env.PATH, path)
+  assert.ok(!workerScript.includes(path))
 })
 
 test('POSIX external launcher executes an exact finite worker and exposes its observed result', { skip: process.platform === 'win32' }, async () => {
