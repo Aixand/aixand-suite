@@ -83,6 +83,21 @@ test('global instruction defaults validate inputs, save with a revision and reta
   await expect(inputs).toHaveValue(JSON.stringify({ language: 'Python' }, null, 2))
 })
 
+test('workspace updates show a failed check even after a successful check', async ({ page }) => {
+  const checkedAt = Date.now()
+  let error: string | null = null
+  await page.route('**/api/updates', route => route.fulfill({ json: {
+    available: true, checkedAt, candidates: {}, error,
+  } }))
+  await resetFixture(page, false, 'updates')
+  const group = page.getByRole('region', { name: 'Workspace host updates', exact: true })
+  await expect(group.getByText('Up to date', { exact: true })).toBeVisible()
+
+  error = 'Component feed request failed.'
+  await expect(group.getByText('Needs attention', { exact: true })).toBeVisible()
+  await expect(group.getByText('Up to date', { exact: true })).toHaveCount(0)
+})
+
 test('individual tool updates review companions, shared ownership and explicit installation consent', async ({ page }) => {
   const requests: Record<string, unknown>[] = []
   let phase = 'available'

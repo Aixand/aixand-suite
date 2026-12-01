@@ -66,16 +66,19 @@ function UpdateGroup({ products = false, application = false, preferences, onSum
   }
   const chosenIds = (selected ?? value?.requested ?? candidateIds).filter(id => candidateIds.includes(id) && releaseFor(id))
   const working = busy || value?.recoveryRequired === true || ['downloading', 'preparing', 'installing', 'restarting'].includes(value?.phase || '')
+  const failed = Boolean(error || connectionError || value?.error || value?.recoveryRequired)
   const installed: Record<string, Component> = application ? value?.installed ? { server: { name: value.installed.role === 'desktop' ? 'Desktop application' : 'Server application', version: value.installed.version } } : {} : (products ? value?.inventory?.products : value?.inventory?.components) || {}
   const name = (id: string) => installed[id]?.name || id
   useEffect(() => {
     onSummary(suffix, { count: candidateIds.length, checkedAt: value?.checkedAt, unavailable: !value?.available,
-      working, loaded: Boolean(value || connectionError), failed: Boolean(error || connectionError || value?.error || value?.recoveryRequired) })
-  }, [suffix, candidateIds.length, value?.checkedAt, value?.available, value?.error, value?.recoveryRequired, working, error, connectionError, onSummary])
-  const status = !value ? 'Connecting' : value.recoveryRequired ? 'Recovery required' : working ? 'In progress' : !value.available ? 'Unavailable' : candidateIds.length ? `${candidateIds.length} available` : value.checkedAt ? 'Up to date' : 'Not checked';
+      working, loaded: Boolean(value || connectionError), failed })
+  }, [suffix, candidateIds.length, value?.checkedAt, value?.available, working, failed, connectionError, onSummary])
+  const status = value?.recoveryRequired ? 'Recovery required' : working ? 'In progress' : failed ? 'Needs attention'
+    : !value ? 'Connecting' : !value.available ? 'Unavailable' : candidateIds.length ? `${candidateIds.length} available`
+      : value.checkedAt ? 'Up to date' : 'Not checked'
   return <SettingsSection className="settings-update-group" title={application ? 'Application updates' : products ? 'Installed tool updates' : 'Workspace host updates'} headingLevel={2}>
     <div className="settings-update-summary">
-      <span className="settings-update-badge" data-attention={candidateIds.length > 0 || undefined}>{status}</span>
+      <span className="settings-update-badge" data-attention={failed || candidateIds.length > 0 || undefined}>{status}</span>
       <p>{application ? 'Update the whole installed application. Desktop and Client application updates use the trusted connection window on their own computer.' : products ? 'Update individual tools on the workspace host, including Manager Suite tools, Runner and MCP. Shared tools may also be used by other applications on that computer.' : 'Choose updates for the components hosting this workspace. Companion updates are included in your review. Desktop application updates are in the connection window.'}</p>
       {value?.host && <p>Computer: {value.host.name}</p>}
       <div className="settings-update-inventory"><table><caption className="settings-update-sr-only">{application ? 'Installed application' : products ? 'Installed tools on this computer' : 'Installed workspace components'}</caption><thead><tr><th scope="col">{products ? 'Tool' : 'Component'}</th><th scope="col">Installed</th><th scope="col">Available</th></tr></thead><tbody>
