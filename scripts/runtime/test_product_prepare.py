@@ -1,5 +1,6 @@
 """Exercise deep product resources without changing logical process paths."""
 from pathlib import Path
+from argparse import Namespace
 import json
 import io
 import os
@@ -13,6 +14,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts/dev'))
 import operations
+import product_cli
 
 
 class ProductPrepareTests(unittest.TestCase):
@@ -44,6 +46,22 @@ class ProductPrepareTests(unittest.TestCase):
             self.assertEqual(operations.probe(root, entry), payload)
         finally:
             shutil.rmtree(operations.filesystem_path(temporary))
+
+    def test_product_cli_recognizes_a_manifest_beyond_windows_max_path(self):
+        with tempfile.TemporaryDirectory(prefix='product-manifest-') as temporary:
+            artifact = Path(temporary)
+            relative = Path('a' * 124) / ('b' * 124) / 'artifacts'
+            directory = artifact / relative
+            manifest = directory / product_cli.releases.MANIFEST
+            self.assertGreater(len(str(manifest)), 259)
+            operations.filesystem_path(directory).mkdir(parents=True)
+            operations.filesystem_path(manifest).write_text('{"schema":2}', encoding='utf-8')
+            options = Namespace(operation='upgrade', product=None, component=None, variant=None,
+                                project=artifact, artifact=directory)
+            self.assertTrue(product_cli.handles(options))
+            options.artifact = manifest
+            self.assertTrue(product_cli.handles(options))
+            shutil.rmtree(operations.filesystem_path(artifact / relative.parts[0]))
 
     def test_deep_python_environment_seeds_pip_and_installs_entrypoint(self):
         self.prepare_wheel_product()

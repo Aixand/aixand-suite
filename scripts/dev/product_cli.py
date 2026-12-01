@@ -103,7 +103,7 @@ def handles(args):
     ):
         return True
     if args.artifact:
-        path = Path(args.artifact)
+        path = filesystem_path(args.artifact)
         if path.is_dir():
             path /= releases.MANIFEST
         if path.is_file() and read_json(path).get("schema") == 2:
