@@ -48,7 +48,7 @@ with tempfile.TemporaryDirectory(prefix='a4-bundle-', dir='/tmp') as scratch:
             subprocess.run(['codesign', '--verify', '--deep', '--strict', app], check=True, timeout=120)
             manifest = json.loads((app / 'Contents/Resources/runtime/manifest.json').read_text())
             assert manifest['build'] == expected_build
-            assert manifest['version'] == '0.1.0-alpha.7' and manifest['releaseSequence'] == 6
+            assert manifest['version'] == '0.1.0-alpha.7' and manifest['releaseSequence'] == 7
         Path(report).write_text(json.dumps({'verified': True, 'build': expected_build, 'entries': len(entries),
             'bundleSha256': hashlib.sha256(json.dumps(entries, separators=(',', ':')).encode()).hexdigest()}, indent=2) + '\n')
     finally:
