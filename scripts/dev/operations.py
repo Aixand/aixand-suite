@@ -852,19 +852,6 @@ def prepare(root, artifact, product, runtimes, python, origin="artifact"):
             executable = environment / (
                 "Scripts/python.exe" if os.name == "nt" else "bin/python"
             )
-            if os.name == "nt":
-                import windows_python_paths
-
-                site = environment / "Lib/site-packages"
-                extended = filesystem_path(site)
-                extended.mkdir(parents=True, exist_ok=True)
-                # The portable consumer is also distributed as a zipapp.
-                source = windows_python_paths.__loader__.get_source(windows_python_paths.__name__)
-                (extended / "_aixand_resource_paths.py").write_text(source, encoding="utf-8")
-                (extended / "aixand_resource_paths.pth").write_text(
-                    f"import _aixand_resource_paths; _aixand_resource_paths.install({str(site)!r}, {str(extended)!r})\n",
-                    encoding="utf-8",
-                )
             if not uv and os.name == "nt":
                 # Pip imports deep vendor modules; keep product imports and
                 # sys.prefix normal while extending file access for pip CLI only.
@@ -957,6 +944,20 @@ def prepare(root, artifact, product, runtimes, python, origin="artifact"):
                         "check",
                     ],
                     payload,
+                )
+            if os.name == "nt":
+                import windows_python_paths
+
+                site = environment / "Lib/site-packages"
+                extended = filesystem_path(site)
+                packages = windows_python_paths.packages_needing_extended_paths(site, extended)
+                # The portable consumer is also distributed as a zipapp.
+                source = windows_python_paths.__loader__.get_source(windows_python_paths.__name__)
+                (extended / "_aixand_resource_paths.py").write_text(source, encoding="utf-8")
+                (extended / "aixand_resource_paths.pth").write_text(
+                    "import _aixand_resource_paths; "
+                    f"_aixand_resource_paths.install({str(site)!r}, {str(extended)!r}, {packages!r})\n",
+                    encoding="utf-8",
                 )
             entry["python"] = str(executable)
             # JSON keeps paths lossless across the isolated interpreter's

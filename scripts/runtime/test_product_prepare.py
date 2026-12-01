@@ -83,6 +83,10 @@ class ProductPrepareTests(unittest.TestCase):
                 ' if sys.platform=="win32":\n'
                 '  from .providers.platform_specific.installation import updates\n'
                 '  assert updates.value == 42\n'
+                '  from .resource_probe import read_resource\n'
+                '  assert json.loads(read_resource(rel)) == resource\n'
+                '  import short_probe\n'
+                '  assert pathlib.Path(short_probe.__file__).is_relative_to(sys.prefix)\n'
                 '  import _aixand_resource_paths as compat\n'
                 '  assert inspect.signature(resources.files)==inspect.signature(compat._original)\n'
                 '  for args,kwargs in [((__package__,__package__),{}),((),{"anchor":__package__,"package":__package__}),((),{"unknown":__package__})]:\n'
@@ -99,6 +103,12 @@ class ProductPrepareTests(unittest.TestCase):
             for parent in (Path(module_parent), *list(Path(module_parent).parents)[:2]):
                 files[parent.as_posix() + '/__init__.py'] = ''
             files[module_parent + '/updates.py'] = 'value = 42\n'
+            files['longpath_probe/resource_probe.py'] = (
+                'from pathlib import Path\n'
+                'def read_resource(relative):\n'
+                '    return Path(__file__).parent.joinpath(relative).read_text()\n'
+            )
+            files['short_probe.py'] = 'value = 1\n'
             files['resource_namespace/data.txt'] = 'namespace'
             zipped = io.BytesIO()
             with zipfile.ZipFile(zipped, 'w') as archive:
