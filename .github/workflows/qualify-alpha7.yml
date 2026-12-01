@@ -1,7 +1,7 @@
 name: Qualify exact alpha.7 installers
 on:
   push:
-    branches: [qualification/alpha.7-windows]
+    branches: [qualification/alpha.7-worker-temp]
     paths: [.github/workflows/qualify-alpha7.yml, 'scripts/qualification/alpha7-*', scripts/qualification/qualify-alpha7.sh]
 permissions:
   contents: read
@@ -14,7 +14,7 @@ jobs:
       - name: Await the pinned installer build
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh run watch 46593232951 --repo "$GITHUB_REPOSITORY" --interval 20 --exit-status
+        run: gh run watch 46615660705 --repo "$GITHUB_REPOSITORY" --interval 20 --exit-status
   macos:
     needs: build-ready
     runs-on: macos-26
@@ -33,11 +33,11 @@ jobs:
       - name: Authenticate and fetch the exact macOS candidate build
         env:
           GH_TOKEN: ${{ github.token }}
-          RUN_ID: '46593232951'
+          RUN_ID: '46615660705'
         shell: bash
         run: |
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" |
-            jq -e --arg repo "$GITHUB_REPOSITORY" '.head_repository.full_name==$repo and .head_sha=="b09acd366eb9199abd4b58cc000918c31538beb8" and .conclusion=="success" and .path==".github/workflows/installer-editions.yml"'
+            jq -e --arg repo "$GITHUB_REPOSITORY" '.head_repository.full_name==$repo and .head_sha=="21c94b5a276bbfbfafb9b1566b3d4a0998b79f05" and .conclusion=="success" and .path==".github/workflows/installer-editions.yml"'
           archive=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts" |
             jq -er '.artifacts[] | select(.expired==false and .name=="aixand-desktop-client-server-macOS-ARM64") | .name')
           gh run download "$RUN_ID" --name "$archive" --dir build/candidates

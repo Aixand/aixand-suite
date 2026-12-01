@@ -16,7 +16,7 @@ import time
 SOURCE = Path(__file__).resolve().parents[2]
 VERSION = '0.1.0-alpha.7'
 SEQUENCE = 7
-REVISION = 'b09acd366eb9199abd4b58cc000918c31538beb8'
+REVISION = '21c94b5a276bbfbfafb9b1566b3d4a0998b79f05'
 
 
 def digest(path):
