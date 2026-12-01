@@ -81,6 +81,8 @@ class ProductPrepareTests(unittest.TestCase):
                 ' assert z.joinpath("data.txt").read_text()=="zip"\n'
                 ' with resources.as_file(z.joinpath("data.txt")) as path: assert path.read_text()=="zip"\n'
                 ' if sys.platform=="win32":\n'
+                '  from .providers.platform_specific.installation import updates\n'
+                '  assert updates.value == 42\n'
                 '  import _aixand_resource_paths as compat\n'
                 '  assert inspect.signature(resources.files)==inspect.signature(compat._original)\n'
                 '  for args,kwargs in [((__package__,__package__),{}),((),{"anchor":__package__,"package":__package__}),((),{"unknown":__package__})]:\n'
@@ -93,6 +95,10 @@ class ProductPrepareTests(unittest.TestCase):
                 'if __name__ == "__main__": main()\n'
             )
             files['longpath_probe/__main__.py'] = 'from . import main; main()\n'
+            module_parent = 'longpath_probe/providers/platform_specific/installation'
+            for parent in (Path(module_parent), *list(Path(module_parent).parents)[:2]):
+                files[parent.as_posix() + '/__init__.py'] = ''
+            files[module_parent + '/updates.py'] = 'value = 42\n'
             files['resource_namespace/data.txt'] = 'namespace'
             zipped = io.BytesIO()
             with zipfile.ZipFile(zipped, 'w') as archive:
@@ -126,6 +132,9 @@ class ProductPrepareTests(unittest.TestCase):
                     self.assertFalse(forbidden_cache.exists())
             environment = root / entry['payload'] / 'env'
             self.assertGreater(len(str(environment / 'Lib/site-packages' / resource)), 260)
+            if os.name == 'nt':
+                module = environment / 'Lib/site-packages' / module_parent / 'updates.py'
+                self.assertGreater(len(str(module)), 259)
             self.assertFalse(entry['python'].startswith('\\\\?\\'))
             command = environment / ('Scripts/longpath-probe.exe' if os.name == 'nt' else 'bin/longpath-probe')
             for argv in [[entry['python'], '-I', '-B', '-m', 'longpath_probe'], [command]]:

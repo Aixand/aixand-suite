@@ -853,24 +853,17 @@ def prepare(root, artifact, product, runtimes, python, origin="artifact"):
                 "Scripts/python.exe" if os.name == "nt" else "bin/python"
             )
             if os.name == "nt":
-                # Resource handles need extended file-access paths without
-                # changing module origins checked by product verification.
+                import windows_python_paths
+
                 site = environment / "Lib/site-packages"
-                filesystem_path(site).mkdir(parents=True, exist_ok=True)
-                filesystem_path(site / "_aixand_resource_paths.py").write_text(
-                    "from importlib import resources\nfrom pathlib import Path\nfrom functools import wraps\n"
-                    + "_site = Path(" + repr(str(site)) + ")\n"
-                    + "_extended = Path(" + repr(str(filesystem_path(site))) + ")\n"
-                    + "_original = resources.files\n"
-                    # Python 3.12 caller inference skips frames named wrapper.
-                    + "@wraps(_original)\ndef wrapper(*args, **kwargs):\n"
-                    + "    path = _original(*args, **kwargs)\n"
-                    + "    return _extended / path.relative_to(_site) if isinstance(path, Path) and path.is_relative_to(_site) else path\n"
-                    + "resources.files = wrapper\n",
+                extended = filesystem_path(site)
+                extended.mkdir(parents=True, exist_ok=True)
+                # The portable consumer is also distributed as a zipapp.
+                source = windows_python_paths.__loader__.get_source(windows_python_paths.__name__)
+                (extended / "_aixand_resource_paths.py").write_text(source, encoding="utf-8")
+                (extended / "aixand_resource_paths.pth").write_text(
+                    f"import _aixand_resource_paths; _aixand_resource_paths.install({str(site)!r}, {str(extended)!r})\n",
                     encoding="utf-8",
-                )
-                filesystem_path(site / "aixand_resource_paths.pth").write_text(
-                    "import _aixand_resource_paths\n", encoding="utf-8"
                 )
             if not uv and os.name == "nt":
                 # Pip imports deep vendor modules; keep product imports and
