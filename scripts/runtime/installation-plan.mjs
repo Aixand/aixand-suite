@@ -10,7 +10,7 @@ import { productCatalog, sharedProductPrefix } from './products.mjs'
 
 const execute = promisify(execFile)
 const names = ['AGENT_MANAGER_HOME', 'AGENT_MANAGER_CONFIG', 'AGENT_MANAGER_HOMES_ROOT', 'MCP_MANAGER_HOME', 'PROMPT_MANAGER_HOME', 'SKILL_MANAGER_HOME', 'SERVER_MANAGER_HOME', 'CONVERSATION_MANAGER_HOME', 'CONVERSATION_MANAGER_CONFIG', 'ORCHESTRATION_HOME']
-const userKeys = [...names, 'AIXAND_MANAGER_ROOT', 'PATH', 'HOME', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA', 'SystemRoot', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME', 'UNDERCURRENT_HOME', 'RUNNER_HOME']
+const userKeys = [...names, 'AIXAND_MANAGER_ROOT', 'PATH', 'HOME', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA', 'SystemRoot', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME', 'UNDERCURRENT_HOME', 'RUNNER_HOME', 'TMPDIR', 'TMP', 'TEMP']
 export const planPath = base => join(base, 'config/installation-plan.json')
 export const instanceId = base => createHash('sha256').update(base).digest('hex').slice(0, 12)
 
