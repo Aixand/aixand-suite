@@ -48,7 +48,7 @@ check "$runner" "$(earlier runner sha256)"
 tar -xzf "$runner" -C "$fixture"
 if [ "$role" = server ]; then
     package=$(choose '-setup')
-    chmod +x "$old"
+    if [ ! -x "$old" ]; then chmod +x "$old"; fi
 elif [ "$target" = macos-arm64 ]; then
     package=$(choose '.app.tar.gz')
     dmg=$(choose '.dmg')

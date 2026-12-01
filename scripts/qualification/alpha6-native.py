@@ -145,7 +145,7 @@ def deb_package(fixture, role, package, record):
         else:
             assert not any('/runtime/python/' in item for item in owned)
         fixture.run('window', 'xvfb-run', '-a', 'dbus-run-session', '--', '/usr/bin/python3',
-                    SOURCE / 'scripts/qualification/alpha5-linux-window.py', binary, role)
+                    SOURCE / 'scripts/qualification/alpha4-linux-window.py', binary, role)
         fixture.run('repair', 'dpkg', '-i', package)
         fixture.retained()
         fixture.run('uninstall', 'dpkg', '-r', name)
@@ -159,7 +159,8 @@ def deb_package(fixture, role, package, record):
 
 def server_setup(fixture, package, record, mac):
     # ZIP extraction on Actions does not preserve executable mode.
-    package.chmod(0o755)
+    if not os.access(package, os.X_OK):
+        package.chmod(0o755)
     if mac:
         fixture.run('code-signature', '/usr/bin/codesign', '--verify', '--strict', package)
     destination = fixture.work / 'app'
