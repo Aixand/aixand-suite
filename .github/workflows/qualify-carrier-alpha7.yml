@@ -1,0 +1,42 @@
+name: Qualify Carrier on Suite alpha.7
+on:
+  push:
+    branches: [qualification/carrier-alpha7]
+    paths: ['.github/workflows/qualify-carrier-alpha7.yml', 'scripts/runtime/qualify-carrier-alpha7.mjs', 'scripts/qualification/carrier-alpha7-*']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  macos:
+    runs-on: macos-26
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        role: [desktop, server]
+    steps:
+      - uses: actions/checkout@1af3b93b681bc44a9784bd300feb67ff0d1eeb3
+        with:
+          persist-credentials: false
+      - name: Fetch the exact Carrier and Suite candidate archives
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/Aixand/carrier/actions/artifacts/14888706800 |
+            jq -e '.name=="native-download-macOS-ARM64" and .expired==false and .workflow_run.id==45322897667 and .workflow_run.head_sha=="7b8805448966ee31298f534e9d1d9bb94dc7166e"'
+          gh run download 45322897667 --repo Aixand/carrier --name native-download-macOS-ARM64 --dir build/carrier
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/46615660705" |
+            jq -e '.head_sha=="21c94b5a276bbfbfafb9b1566b3d4a0998b79f05" and .conclusion=="success" and .path==".github/workflows/installer-editions.yml"'
+          gh run download 46615660705 --name aixand-desktop-client-server-macOS-ARM64 --dir build/suite
+      - name: Apply the independent Carrier update and test messaging after restart
+        shell: bash
+        env:
+          ROLE: ${{ matrix.role }}
+        run: bash scripts/qualification/carrier-alpha7-macos.sh "$ROLE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: carrier-alpha7-macos-${{ matrix.role }}
+          path: build/proof/
+          if-no-files-found: warn
