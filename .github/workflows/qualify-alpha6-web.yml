@@ -1,0 +1,87 @@
+name: Qualify the alpha.6 Web update on macOS
+on:
+  push:
+    branches: [qualification/alpha6-web]
+    paths: [.github/workflows/qualify-alpha6-web.yml, 'scripts/qualification/*web*']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build-ready:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    steps:
+      - name: Await the pinned installer build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run watch 46556838014 --repo "$GITHUB_REPOSITORY" --interval 20 --exit-status
+  macos:
+    needs: build-ready
+    runs-on: macos-26
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3
+        with:
+          ref: 5a08851a763135df5bdfa88f563a8572e53cffa0
+          path: web-source
+          persist-credentials: false
+      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
+        with:
+          python-version: '3.12.10'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.21.0'
+      - name: Fetch the exact alpha.6 Suite runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: '46556838014'
+        shell: bash
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" |
+            jq -e --arg repo "$GITHUB_REPOSITORY" '.head_repository.full_name==$repo and .head_sha=="a5ceb83c47da4ec0ac75ffe51f8b52bb213b5ee3" and .conclusion=="success" and .path==".github/workflows/installer-editions.yml"'
+          artifact=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts" |
+            jq -er '.artifacts[] | select(.expired==false and .name=="aixand-desktop-client-server-macOS-ARM64") | .name')
+          gh run download "$RUN_ID" --name "$artifact" --dir build/candidates
+      - name: Build and bind the Web artifact to the exact Suite runtime
+        shell: bash
+        run: |
+          test "$(git -C web-source rev-parse HEAD)" = "5a08851a763135df5bdfa88f563a8572e53cffa0"
+          receipt=$(find build/candidates -type f -name installers.json)
+          jq -e '[.editions[]|select(.role=="desktop")]|length==1' "$receipt"
+          build=$(jq -er '.editions[]|select(.role=="desktop")|.build' "$receipt")
+          archive=$(jq -er '.editions[]|select(.role=="desktop")|.archive' "$receipt")
+          sha=$(jq -er '.editions[]|select(.role=="desktop")|.archive_sha256' "$receipt")
+          runtime=$(find build/candidates -type f -name "$archive")
+          printf '%s  %s\n' "$sha" "$runtime" | shasum -a 256 -c
+          mkdir -p build/web-package build/proofs
+          printf '%s\n' "$build" > build/build-id.txt
+          printf '%s\n' "$runtime" > build/runtime-path.txt
+          jq -n --arg runtime "$build" '{runtime:$runtime}' > build/web-runtime-pin.json
+          python3 -B web-source/scripts/release/build.py --component web --target macos-arm64 --output build/web
+          python3 -B web-source/scripts/release/artifacts.py package --root web-source --component web \
+            --payload build/web/payload --target macos-arm64 --inputs build/web-runtime-pin.json \
+            --output build/web-package/web-0.1.0-alpha.6-macos-arm64.tar.gz > build/web-package/release.json
+      - name: Verify native activation and recovery
+        shell: bash
+        run: |
+          build=$(cat build/build-id.txt)
+          runtime=$(cat build/runtime-path.txt)
+          for mode in preview recovery; do
+            fixture=$(mktemp -d /tmp/aixandw6-XXXXXXXX)
+            fixture=$(cd "$fixture" && pwd -P)
+            tar -xzf "$runtime" -C "$fixture"
+            touch "$fixture/OWNED_BY_WEB_UPDATE_QUALIFICATION"
+            "$fixture/runtime/node/bin/node" scripts/qualification/test-web-update.mjs \
+              "$fixture/runtime" "$build" "$PWD/build/web-package" "$mode" "$PWD/build/proofs/$mode.json"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: alpha6-web-macos
+          path: |
+            build/web-package
+            build/proofs
+          if-no-files-found: warn
