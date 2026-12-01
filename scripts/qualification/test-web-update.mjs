@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { access, mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
+import { access, mkdir, readFile, realpath, rename, writeFile } from 'node:fs/promises'
 import { join, dirname, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { pathToFileURL, fileURLToPath } from 'node:url'
@@ -103,7 +103,7 @@ if (mode !== 'production') {
     return new Response(createReadStream(artifact))
   }
 }
-let cookie, csrf, active = false
+let cookie, csrf, recoveryOperation, active = false
 const origin = new URL(config().address).origin
 async function request(route, body) {
   const response = await fetch(origin + route, {
@@ -119,9 +119,9 @@ async function request(route, body) {
 const api = async (name, body) => (await request('/api/' + name, body)).json()
 const served = async route => Buffer.from(await (await request(route)).arrayBuffer())
 const marker = join(base, 'web-upgrade-fixture.txt')
-const expectedPage = await readFile(join(extracted,'payload/index.html'))
+const expectedPage = await readFile(join(extracted,'index.html'))
 const asset = /src="(\/?assets\/[^"]+\.js)"/.exec(expectedPage.toString())[1].replace(/^\//, '')
-const expectedScript = await readFile(join(extracted,'payload',asset))
+const expectedScript = await readFile(join(extracted,asset))
 const dependencies = { lifecycle: runtime, ...(transport ? { fetch: transport } : {}) }
 
 try {
@@ -172,6 +172,7 @@ try {
     assert.ok(state.recovery.stopAttempted && state.recovery.commitAttempted && !state.recoveryRequired)
     assert.deepEqual(await updates.componentSelectionSnapshot(base), beforeSelection)
     assert.equal(hash(await served('/')), hash(appPage))
+    recoveryOperation = state.operation
   } else {
     assert.equal(state.phase, 'completed', state.error)
     assert.equal(hash(await served('/')), hash(expectedPage))
@@ -192,6 +193,22 @@ try {
       'Server and product releases retained', 'workspace data and sign-in retained'] }, null, 2) + '\n')
   console.log('Verified', version, mode, 'on the packaged Suite runtime.')
 } finally {
-  if (active) await runtime.stop(config()).catch(error => console.error(error.message))
+  if (recoveryOperation) {
+    const journal = join(base, 'updates/activation.json')
+    const reservation = await read(journal)
+    assert.equal(reservation.operation, recoveryOperation)
+    assert.equal(reservation.kind, 'component')
+    assert.ok(Number.isInteger(reservation.workerPid) && reservation.workerPid > 0)
+    const end = Date.now() + 30_000
+    for (;;) {
+      try { process.kill(reservation.workerPid, 0) }
+      catch (error) { if (error.code !== 'ESRCH') throw error; break }
+      assert.ok(Date.now() < end, 'The fixture worker did not exit')
+      await delay(200)
+    }
+    // The failure journal is part of the proof. Archive it before stopping this owned fixture.
+    await rename(journal, join(work, 'recovery-reservation.json'))
+  }
+  if (active) await runtime.stop(config())
   if (mode !== 'production') await updates.atomicJson(trustPath, trust)
 }
