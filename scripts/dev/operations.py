@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import hashlib
 import json
 import os
@@ -824,19 +824,15 @@ def prepare(root, artifact, product, runtimes, python, origin="artifact"):
                 ),
                 None,
             )
-            wheels = sorted((payload / "wheelhouse").glob("*.whl"))
+            wheelhouse = payload / "wheelhouse"
+            wheels = sorted(filesystem_path(wheelhouse).glob("*.whl"))
             require(wheels, "Python product has no prepared wheels")
-            identities = [canonical(wheel_info(p)["Name"]) for p in wheels]
+            identities = [canonical(wheel_info(wheel)["Name"]) for wheel in wheels]
             require(
                 len(identities) == len(set(identities)), "Conflicting wheel identities"
             )
             extras = {canonical(k): v for k, v in product["extras"].items()}
             require(set(extras) <= set(identities), "Extras refer to a missing wheel")
-            wheel_specs = [
-                str(path)
-                + ("[" + ",".join(extras[name]) + "]" if name in extras else "")
-                for path, name in zip(wheels, identities)
-            ]
             if uv:
                 run([uv, "venv", "--python", entry["python"], environment], payload)
             else:
@@ -890,61 +886,34 @@ def prepare(root, artifact, product, runtimes, python, origin="artifact"):
                         "PYTHONSAFEPATH": "1",
                     },
                 )
-            if uv:
-                run(
-                    [
-                        uv,
-                        "pip",
-                        "install",
-                        "--offline",
-                        "--no-index",
-                        "--find-links",
-                        payload / "wheelhouse",
-                        "--python",
-                        executable,
-                        *wheel_specs,
-                    ],
-                    payload,
-                )
-                run([uv, "pip", "check", "--python", executable], payload)
-            else:
-                run(
-                    [
-                        executable,
-                        "-I",
-                        "-B",
-                        "-Xutf8",
-                        "-m",
-                        "pip",
-                        "--isolated",
-                        "--disable-pip-version-check",
-                        "install",
-                        *(
-                            ["--prefix", filesystem_path(environment)]
-                            if os.name == "nt"
-                            else []
-                        ),
-                        "--no-index",
-                        "--find-links",
-                        payload / "wheelhouse",
-                        "--only-binary=:all:",
-                        *wheel_specs,
-                    ],
-                    payload,
-                )
-                run(
-                    [
-                        executable,
-                        "-I",
-                        "-B",
-                        "-Xutf8",
-                        "-m",
-                        "pip",
-                        "--isolated",
-                        "check",
-                    ],
-                    payload,
-                )
+            with ExitStack() as staging:
+                if os.name == "nt" and any(
+                    not (wheelhouse / wheel.name).is_file() for wheel in wheels
+                ):
+                    # Pip resolves wheel paths through file URLs, which need
+                    # ordinary filesystem paths. Keep the verified copies in
+                    # the payload and give the installer short input names.
+                    wheelhouse = Path(staging.enter_context(
+                        tempfile.TemporaryDirectory(prefix="aixand-wheels-")
+                    ))
+                    for wheel in wheels:
+                        shutil.copyfile(wheel, wheelhouse / wheel.name)
+                wheel_specs = [
+                    str(wheelhouse / wheel.name)
+                    + ("[" + ",".join(extras[name]) + "]" if name in extras else "")
+                    for wheel, name in zip(wheels, identities)
+                ]
+                if uv:
+                    install_args = [uv, "pip", "install", "--offline", "--python", executable]
+                    check_args = [uv, "pip", "check", "--python", executable]
+                else:
+                    pip = [executable, "-I", "-B", "-Xutf8", "-m", "pip", "--isolated"]
+                    install_args = [*pip, "--disable-pip-version-check", "install", "--only-binary=:all:"]
+                    if os.name == "nt":
+                        install_args.extend(["--prefix", filesystem_path(environment)])
+                    check_args = [*pip, "check"]
+                run([*install_args, "--no-index", "--find-links", wheelhouse, *wheel_specs], payload)
+            run(check_args, payload)
             if os.name == "nt":
                 import windows_python_paths
 

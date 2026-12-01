@@ -57,7 +57,8 @@ class ProductPrepareTests(unittest.TestCase):
         try:
             artifact = temporary / 'artifact'
             artifact.mkdir()
-            wheel = artifact / 'longpath_probe-1.0-py3-none-any.whl'
+            build_tag = '1' + 'b' * 48
+            wheel = artifact / f'longpath_probe-1.0-{build_tag}-py3-none-any.whl'
             files = {
                 'longpath_probe-1.0.dist-info/METADATA': 'Metadata-Version: 2.1\nName: longpath-probe\nVersion: 1.0\n',
                 'longpath_probe-1.0.dist-info/WHEEL': 'Wheel-Version: 1.0\nGenerator: regression\nRoot-Is-Purelib: true\nTag: py3-none-any\n',
@@ -143,6 +144,7 @@ class ProductPrepareTests(unittest.TestCase):
             environment = root / entry['payload'] / 'env'
             self.assertGreater(len(str(environment / 'Lib/site-packages' / resource)), 260)
             if os.name == 'nt':
+                self.assertGreater(len(str(environment.parent / 'wheelhouse' / wheel.name)), 259)
                 module = environment / 'Lib/site-packages' / module_parent / 'updates.py'
                 self.assertGreater(len(str(module)), 259)
             self.assertFalse(entry['python'].startswith('\\\\?\\'))
