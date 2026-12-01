@@ -1,0 +1,51 @@
+name: Verify the live alpha.6 Web update on macOS
+on:
+  push:
+    branches: [qualification/alpha6-web-live]
+    paths: [.github/workflows/qualify-alpha6-web-live.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  macos:
+    runs-on: macos-26
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3
+        with:
+          persist-credentials: false
+      - name: Authenticate and fetch the qualified runtime and Web inputs
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/46556838014" |
+            jq -e --arg repo "$GITHUB_REPOSITORY" '.head_repository.full_name==$repo and .head_sha=="a5ceb83c47da4ec0ac75ffe51f8b52bb213b5ee3" and .conclusion=="success" and .path==".github/workflows/installer-editions.yml"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/46559289037" |
+            jq -e --arg repo "$GITHUB_REPOSITORY" '.head_repository.full_name==$repo and .head_sha=="afb02cca5925bd6ef67ef0b38ce156929dcb4354" and .conclusion=="success" and .path==".github/workflows/qualify-alpha6-web.yml"'
+          gh run download 46556838014 --name aixand-desktop-client-server-macOS-ARM64 --dir build/candidates
+          gh run download 46559289037 --name alpha6-web-macos --dir build/qualified
+      - name: Apply the Web-only update from the public signed feed
+        shell: bash
+        run: |
+          receipt=$(find build/candidates -type f -name installers.json)
+          build=$(jq -er '.editions[] | select(.role=="desktop") | .build' "$receipt")
+          archive=$(jq -er '.editions[] | select(.role=="desktop") | .archive' "$receipt")
+          sha=$(jq -er '.editions[] | select(.role=="desktop") | .archive_sha256' "$receipt")
+          runtime=$(find build/candidates -type f -name "$archive")
+          printf '%s  %s\n' "$sha" "$runtime" | shasum -a 256 -c
+          jq -e --arg build "$build" '.passed and .mode=="preview" and .build==$build' build/qualified/proofs/preview.json >/dev/null
+          jq -e --arg build "$build" '.passed and .mode=="recovery" and .build==$build' build/qualified/proofs/recovery.json >/dev/null
+          fixture=$(mktemp -d /tmp/aixandw6-XXXXXXXX)
+          fixture=$(cd "$fixture" && pwd -P)
+          tar -xzf "$runtime" -C "$fixture"
+          touch "$fixture/OWNED_BY_WEB_UPDATE_QUALIFICATION"
+          mkdir -p build/proof
+          "$fixture/runtime/node/bin/node" scripts/qualification/test-web-update.mjs \
+            "$fixture/runtime" "$build" "$PWD/build/qualified/web-package" production "$PWD/build/proof/production.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: alpha6-web-production-macos
+          path: build/proof
+          if-no-files-found: warn
