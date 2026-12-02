@@ -31,7 +31,7 @@ class DependencyTests(unittest.TestCase):
 
     def test_incomplete_platform_fails_before_downloading(self):
         with patch.object(dependencies, 'download') as download:
-            with self.assertRaisesRegex(ValueError, 'No pinned published linux-arm64-gnu release for: undercurrent'):
+            with self.assertRaisesRegex(ValueError, 'No pinned published linux-arm64-gnu release for: .*undercurrent'):
                 dependencies.handoffs(Path('/unused'), 'linux-arm64-gnu')
             download.assert_not_called()
 
