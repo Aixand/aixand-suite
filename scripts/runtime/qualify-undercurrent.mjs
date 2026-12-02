@@ -23,91 +23,16 @@ const hash = bytes => createHash('sha256').update(bytes).digest('hex')
 async function fileHash(file) {
   const digest = createHash('sha256'); for await (const block of createReadStream(file)) digest.update(block); return digest.digest('hex')
 }
-const carrierProbe = String.raw`
-import asyncio
-from pathlib import Path
-import sys
-import carrier
-
-phase, url, database, workspace = sys.argv[1:]
-state = Path(workspace) / "carrier-qualification"
-state.mkdir(exist_ok=True)
-sender_path, receiver_path = (state / name for name in ("sender.json", "receiver.json"))
-sender_address, receiver_address = "qualification/sender", "qualification/receiver"
-if phase == "before":
-    carrier.ensure_session(database=database, credentials=sender_path, address=sender_address)
-    carrier.ensure_session(database=database, credentials=receiver_path, address=receiver_address)
-
-async def exchange():
-    async with (
-        carrier.Client(url=url, credentials=sender_path) as sender,
-        carrier.Client(url=url, credentials=receiver_path) as receiver,
-    ):
-        if phase == "before":
-            message = await sender.send("queued before update", to=receiver_address, idempotency_key="pre-update")
-            (state / "pending-id").write_text(str(message.id))
-            return
-        pending = (state / "pending-id").read_text()
-        messages = (await receiver.receive_pending()).messages
-        assert any(str(m.id) == pending and m.content == "queued before update" for m in messages)
-        sent = await sender.send("sent after update", to=receiver_address, idempotency_key="post-update")
-        message = next(m for m in (await receiver.receive_pending()).messages if m.id == sent.id)
-        assert message.content == "sent after update"
-        await message.reply("received after update")
-        await message.ack()
-        reply = await sender.wait_for_reply(sent, timeout=5)
-        assert reply.content == "received after update"
-
-asyncio.run(exchange())
-`
-
-const conversationProbe = String.raw`
-import asyncio
-import json
-from pathlib import Path
-import sys
-from conversation_manager import Client
-from conversation_manager.demo import demo
-
-phase, workspace = sys.argv[1:]
-state = Path(workspace) / "conversation-qualification"
-state.mkdir(exist_ok=True)
-home = state / "store"
-home.mkdir(exist_ok=True)
-evidence = state / "retained.json"
-
-async def exercise():
-    if phase == "before":
-        result = await demo(home=str(home))
-        assert result["status"] == "completed", result
-        evidence.write_text(json.dumps({
-            "conversation": result["conversation_ref"],
-            "turn": result["send_receipt"]["result"]["turn_id"],
-        }))
-    saved = json.loads(evidence.read_text())
-    client = Client(str(home))
-    history = await client.history(saved["conversation"])
-    assert history["entries"]
-    assert (await client.turn_result(saved["conversation"], saved["turn"]))["status"] == "completed"
-    if phase == "after":
-        fresh = state / "new-store"
-        fresh.mkdir()
-        assert (await demo(home=str(fresh)))["status"] == "completed"
-
-asyncio.run(asyncio.wait_for(exercise(), timeout=45))
-`
-
 export async function qualifyProductEngine(options) {
-  const id = options.product ?? 'runner'
-  assert.ok(['runner', 'carrier', 'agent-manager', 'conversation-manager', 'prompt-manager', 'mcp-manager', 'skill-manager', 'undercurrent'].includes(id),
-    'No integrated qualification probe is defined for this product')
+  const id = 'undercurrent'
+  assert.ok(options.product === undefined || options.product === id, 'Choose Undercurrent for this qualifier')
   const selection = productDefinitions[id].product
   const nativeModes = ['native-feed', 'hosted-feed', 'local-native'].filter(mode => options[mode])
   const native = nativeModes.length > 0
   const diagnostic = !options['native-feed'] && !options['hosted-feed']
   assert.ok(nativeModes.length <= 1, 'Choose one native feed source')
   assert.ok(!options['local-catalog'] || diagnostic, 'The qualification feed defines its own schema')
-  assert.ok(id === 'runner' || native, 'This product qualification requires a running Suite lifecycle')
+  assert.ok(native, 'This product qualification requires a running Suite lifecycle')
   for (const name of ['runtime', 'old-artifact', 'new-archive', 'new-sha256', 'work', 'report']) assert.ok(options[name], 'Required: --' + name)
   assert.ok(!options.scope || ['private', 'shared'].includes(options.scope), 'Choose private or shared scope')
   const shared = options.scope === 'shared'
@@ -215,110 +140,6 @@ export async function qualifyProductEngine(options) {
     if (response.headers.get('set-cookie')) cookie = response.headers.get('set-cookie').split(';')[0]
     return response.json()
   }
-  const carrierData = async phase => {
-    if (id !== 'carrier') return
-    const { carrierPython } = installedProductTools(root, config.input, base)
-    await execute(carrierPython, ['-B', '-c', carrierProbe, phase, config.env.CARRIER_URL, config.env.CARRIER_DATABASE, base],
-      { env: config.input, timeout: 30000, windowsHide: true })
-  }
-  const agentManagerData = async phase => {
-    if (id !== 'agent-manager') return
-    const { commands } = installedProductTools(root, config.input, base)
-    const agent = async (...args) => JSON.parse((await execute(commands.agent, ['codex', 'profile', ...args, '--json'],
-      { env: config.env, timeout: 30000, windowsHide: true })).stdout)
-    if (phase === 'before') await agent('new', 'updater-qualification')
-    await agent('show', 'updater-qualification')
-    if (phase === 'after') await agent('new', 'created-after-update')
-  }
-  let originalPrompt
-  const promptManagerData = async phase => {
-    if (id !== 'prompt-manager') return
-    const { commands } = installedProductTools(root, config.input, base)
-    const home = resolve(config.env.PROMPT_MANAGER_HOME)
-    const owner = resolve(shared ? work : base)
-    assert.ok(home.startsWith(owner + sep), 'Prompt state must be inside the disposable fixture')
-    const invoke = async (...args) => (await execute(commands['prompt-manager'], args, {
-      env: config.env, timeout: 30000, windowsHide: true,
-    })).stdout.trim()
-    assert.equal(await invoke('--version'), phase === 'before' ? '0.1.0b0' : '0.1.0b1')
-    const managed = async (...args) => JSON.parse(await invoke('managed', ...args, '--json'))
-    const content = 'Preserve this saved prompt through the Suite update.'
-    if (phase === 'before') {
-      const created = await managed('create', 'review', '--content', content, '--role', 'system')
-      assert.equal(created.publisher_id, 'local')
-      assert.equal(created.id, 'review')
-      await managed('rename', 'local', 'review', '--label', 'Saved before update',
-        '--expected-revision', created.revision)
-    }
-    const status = await managed('status', 'local', 'review')
-    const history = await managed('history', 'local', 'review')
-    const rendered = await managed('render', 'local', 'review', 'review', '--format', 'messages')
-    assert.ok(history.length >= 2)
-    assert.deepEqual(rendered.output, [{ role: 'system', content }])
-    const snapshot = { status, history, outputDigest: rendered.output_digest }
-    if (phase === 'before') originalPrompt = snapshot
-    else assert.deepEqual(snapshot, originalPrompt)
-    if (phase === 'after') {
-      await managed('create', 'after-update', '--content', 'Created with the updated manager.')
-    }
-    if (phase !== 'before') {
-      const post = await managed('status', 'local', 'after-update')
-      assert.equal(post.publisher_id, 'local')
-      assert.equal(post.id, 'after-update')
-    }
-  }
-  let originalMcp
-  const mcpManagerData = async phase => {
-    if (id !== 'mcp-manager') return
-    const { commands } = installedProductTools(root, config.input, base)
-    const home = resolve(config.env.MCP_MANAGER_HOME)
-    assert.ok(home.startsWith(resolve(shared ? work : base) + sep), 'MCP state must be inside the disposable fixture')
-    const invoke = async (...args) => (await execute(commands['mcp-manager'], args, {
-      env: config.env, timeout: 30000, windowsHide: true,
-    })).stdout.trim()
-    assert.equal(await invoke('--version'), phase === 'before' ? '0.1.0b0' : '0.1.0b1')
-    const mcp = async (...args) => JSON.parse(await invoke(...args, '--json'))
-    const definitionPath = join(work, 'local-mcp.json')
-    const selectionPath = join(work, 'selected-mcps.json')
-    const customizedDefinition = join(work, 'customized-mcp.json')
-    if (phase === 'before') {
-      const definition = { command: process.execPath, args: ['--version'], env_vars: ['QUALIFICATION_TOKEN'] }
-      await writeFile(definitionPath, JSON.stringify(definition))
-      await writeFile(selectionPath, JSON.stringify(['update-probe']))
-      await writeFile(customizedDefinition, JSON.stringify({ ...definition, args: ['--help'] }))
-      await mcp('add', 'update-probe', '--definition', '@' + definitionPath)
-      const created = await mcp('managed', 'ensure', 'qualification', 'update-probe',
-        '--definition', '@' + definitionPath, '--publisher-revision', '1')
-      await mcp('managed', 'save', 'qualification', 'update-probe',
-        '--definition', '@' + customizedDefinition, '--expected-revision', created.revision)
-    }
-    const saved = await mcp('show', 'update-probe')
-    const resolved = await mcp('resolve', '--servers', '@' + selectionPath, '--cwd', base, '--no-project', '--strict')
-    assert.match(saved.revision, /^sha256:[a-f0-9]{64}$/)
-    assert.equal(resolved.states[0].status, 'configured')
-    assert.deepEqual(Object.values(resolved.servers)[0].args, ['--version'])
-    const managed = await mcp('managed', 'resolve', 'qualification', 'update-probe')
-    const history = await mcp('managed', 'history', 'qualification', 'update-probe')
-    assert.deepEqual(managed.definition.args, ['--help'])
-    assert.ok(history.length >= 2)
-    const snapshot = { saved, resolved, managed, history }
-    if (phase === 'before') originalMcp = snapshot
-    else assert.deepEqual(snapshot, originalMcp)
-    if (phase === 'after') await mcp('add', 'after-update', '--definition', '@' + definitionPath)
-    if (phase !== 'before') {
-      const created = await mcp('show', 'after-update')
-      assert.equal(created.name, 'after-update')
-      assert.deepEqual(created.args, ['--version'])
-    }
-  }
-  const skillManagerData = async phase => {
-    if (id !== 'skill-manager') return
-    const home = resolve(config.env.SKILL_MANAGER_HOME)
-    assert.ok(home.startsWith(resolve(shared ? work : base) + sep), 'Skill state must be inside the disposable fixture')
-    const python = (await receipt()).products[selection].python
-    await execute(python, ['-I', '-B', join(own, 'qualify-skill-data.py'), phase, home, base],
-      { env: config.env, timeout: 60000, windowsHide: true })
-  }
   let undercurrentEpoch
   const undercurrentData = async phase => {
     if (id !== 'undercurrent') return
@@ -339,12 +160,6 @@ export async function qualifyProductEngine(options) {
     undercurrentEpoch = status.server_epoch
     await run(join(root, 'python', isWindows ? 'python.exe' : 'bin/python3'),
       ['-I', '-B', join(own, 'qualify-undercurrent-data.py'), phase, home, commands['uc-python-bridge'], base])
-  }
-  const conversationManagerData = async phase => {
-    if (id !== 'conversation-manager') return
-    const python = (await receipt()).products[selection].python
-    await execute(python, ['-B', '-c', conversationProbe, phase, base],
-      { env: config.env, timeout: 60000, windowsHide: true })
   }
   try {
     if (native) {
@@ -374,12 +189,6 @@ export async function qualifyProductEngine(options) {
       assert.equal(typeof csrf, 'string')
       const inventory = await request('/api/updates/products')
       assert.ok(inventory.available, 'Packaged authenticated product update API must be enabled')
-      await carrierData('before')
-      await agentManagerData('before')
-      await conversationManagerData('before')
-      await promptManagerData('before')
-      await mcpManagerData('before')
-      await skillManagerData('before')
       await undercurrentData('before')
     }
     if (diagnostic) {
@@ -422,12 +231,6 @@ export async function qualifyProductEngine(options) {
       config = nativeLifecycle.configuration(root, { ...process.env })
       await request('/api/auth/login', { password })
       assert.ok((await request('/api/updates/products')).inventory)
-      await carrierData('after')
-      await agentManagerData('after')
-      await conversationManagerData('after')
-      await promptManagerData('after')
-      await mcpManagerData('after')
-      await skillManagerData('after')
       await undercurrentData('after')
       if (id === 'undercurrent') {
         const { operation } = productUpdateState(config)
@@ -463,9 +266,6 @@ export async function qualifyProductEngine(options) {
       await request('/api/auth/login', { password })
       await undercurrentData('repair')
     }
-    if (nativeLifecycle) await promptManagerData('repair')
-    if (nativeLifecycle) await mcpManagerData('repair')
-    if (nativeLifecycle) await skillManagerData('repair')
     if (nativeLifecycle) {
       await nativeLifecycle.stop(config)
       nativeRunning = false
@@ -480,12 +280,6 @@ export async function qualifyProductEngine(options) {
       runtimeVersion: manifest.version, previousVersion: oldManifest.products[selection].version, version: next.version, release: next.release,
       compatibleBuilds: [manifest.build], manifestSha256: hash(candidateBytes), archiveSha256: options['new-sha256'], checks: { httpPlanAndInstall: Boolean(nativeLifecycle), upgrade: true, restart: Boolean(nativeLifecycle), signedCheck: true, realEngineUpgrade: true,
         otherProductsUnchanged: true,
-        ...(id === 'carrier' ? { carrierMessagesRetained: true, carrierDelivery: true } : {}),
-        ...(id === 'agent-manager' ? { agentProfilesRetained: true, agentProfileCreation: true } : {}),
-        ...(id === 'conversation-manager' ? { conversationHistoryRetained: true, offlineConversation: true } : {}),
-        ...(id === 'prompt-manager' ? { promptContentRetained: true, promptHistoryRetained: true, promptCreation: true } : {}),
-        ...(id === 'mcp-manager' ? { mcpDefinitionsRetained: true, mcpManagedHistoryRetained: true, mcpDefinitionCreation: true } : {}),
-        ...(id === 'skill-manager' ? { skillContentRetained: true, skillHistoryRetained: true, skillCreation: true, skillProjectConnectionsRetained: true } : {}),
         ...(id === 'undercurrent' ? { undercurrentSessionsRetained: true, undercurrentNewTerminalWorking: true,
           undercurrentDatabaseSnapshot: true, existingSuitePythonSdkCompatible: true } : {}),
         selectedRepair: true, dataRetained: true, softwareRemoved: true },
