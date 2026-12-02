@@ -1,0 +1,53 @@
+name: Qualify the exact Suite beta installers
+on:
+  push:
+    branches: [qualification/suite-0.1.0-beta]
+    paths: [.github/workflows/qualify-suite-beta.yml, 'scripts/qualification/**']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build-ready:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    steps:
+      - name: Wait for the verified macOS build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run watch 46831378020 --repo "$GITHUB_REPOSITORY" --interval 20 --exit-status
+  macos:
+    needs: build-ready
+    runs-on: macos-26
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        role: [desktop, client, server]
+    steps:
+      - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
+        with:
+          python-version: '3.12.10'
+      - name: Authenticate and download the exact beta installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: '46831378020'
+          SOURCE_REVISION: 'e6daca04cf25a3053e258957b0c2c4efd48a2b2d'
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" |
+            jq -e --arg repo "$GITHUB_REPOSITORY" --arg source "$SOURCE_REVISION" '
+              .head_repository.full_name == $repo and .head_sha == $source
+              and .conclusion == "success" and .path == ".github/workflows/installer-editions.yml"'
+          gh run download "$RUN_ID" --name aixand-desktop-client-server-macOS-ARM64 --dir build/candidates
+      - name: Verify native installation, repair, bundled tools and data retention
+        env:
+          ROLE: ${{ matrix.role }}
+        run: python3 -B scripts/qualification/qualify-suite-beta-native.py build/candidates build/proof macos-arm64 --role "$ROLE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: suite-beta-macos-${{ matrix.role }}
+          path: build/proof
+          if-no-files-found: warn
