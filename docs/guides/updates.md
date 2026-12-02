@@ -1,7 +1,10 @@
 # Install updates
 
-Finish active work before installing updates. With Client, check which computer
-owns the update: your desktop application or the connected Server.
+Finish active work before installing updates. With Client, check whether the
+update applies to your desktop or the connected Server.
+
+The signed application feeds currently offer **0.1.0-alpha.7**. The
+[0.1.0-beta release](https://github.com/Aixand/aixand-suite/releases/tag/suite/v0.1.0-beta) is available for fresh installs.
 
 ## Choose what to update
 
@@ -10,10 +13,15 @@ owns the update: your desktop application or the connected Server.
 | Suite or Client application | Application updates in the native connection window |
 | Server application | **Settings → Updates → Application updates** |
 | Workspace components | **Settings → Updates → Workspace host updates** |
-| Managers, Runner, MCP, and other tools | **Settings → Updates → Installed tool updates** |
+| Undercurrent, Carrier, managers, Runner, and other tools | **Settings → Updates → Installed tool updates** |
 
-Updating Client does not update Server. Shared tool changes can affect other
-applications on the workspace host.
+Use Server’s update controls to update the workspace host. Shared tool changes
+can affect other applications on that host.
+
+Installed tool updates can replace a manager command and its private runtime.
+Use a workspace host update to change the manager SDKs bundled with Server.
+The signed tool catalog offers versions compatible with the installed host,
+platform, and tool selection.
 
 ## Check and review
 
@@ -57,7 +65,9 @@ a successful download is not an installed update.
 Automatic downloads do not authorize installation. Configure daily checks and
 automatic downloads under **Update preferences**.
 
-Alpha.1/alpha.2 installations need an installer upgrade first. See
+If you still run alpha.1 or alpha.2, install
+[0.1.0-alpha.7](https://github.com/Aixand/aixand-suite/releases/tag/suite/v0.1.0-alpha.7)
+once to add application update support. See
 [update recovery details](../../apps/web/docs/updates.md#installation-and-recovery)
 or [troubleshooting](troubleshooting.md) if installation fails.
 

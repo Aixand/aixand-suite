@@ -2,7 +2,7 @@
 
 Vox translates live speech into a managed Codex conversation and streams replies into local speech synthesis. It is a source component with a private Python worker, not a public voice API. Server authenticates browser signaling and routes Suite tools; Web owns microphone capture, playback and the floating call interface.
 
-**Current checkout:** controller startup and legacy Suite conversation tools have compatibility gaps. Read [implementation status](reference/implementation-status.md) before treating the source paths below as an operational call. Published alpha.3 downloads exclude Vox and voice runtimes according to the retained [component README](../README.md#when-to-use-vox).
+**Current checkout:** controller startup and legacy Suite conversation tools have compatibility gaps. Read [implementation status](reference/implementation-status.md) before treating the source paths below as an operational call. The beta installers omit Vox and voice runtimes. See the [component README](../README.md#when-to-use-vox).
 
 ```mermaid
 flowchart LR

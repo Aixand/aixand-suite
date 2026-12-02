@@ -4,7 +4,7 @@ Source voice interaction for Aixand Suite, using local transcription and speech 
 
 ## When to use Vox
 
-Use Vox source to develop speech interaction with a Suite workspace. Local speech processing does not imply a local agent model. Published alpha.3 downloads exclude Vox and voice runtimes; controller and legacy tool integration currently have compatibility gaps.
+Use Vox source to develop speech interaction with a Suite workspace. Local speech processing does not imply a local agent model. The beta installers omit Vox and voice runtimes. Controller and legacy tool integration currently have compatibility gaps.
 
 [Read the guide](docs/reference/implementation-status.md).
 

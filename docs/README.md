@@ -1,7 +1,7 @@
 # Find an Aixand Suite guide
 
-Installation links target **0.1.0-alpha.3**. Usage guides and screenshots describe
-this checkout; installed releases can have different controls.
+Installation guides target fresh installs of **0.1.0-beta**. Usage guides and
+screenshots describe this checkout. Installed releases can have different controls.
 [Compatibility](reference/compatibility.md) lists limits. Documentation standard: **0.1.0**.
 
 ## Choose a reader goal

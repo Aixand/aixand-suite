@@ -1,8 +1,6 @@
 # Compatibility
 
-Installation downloads target **0.1.0-alpha.3**. Usage guides and screenshots
-describe this checkout. Source features and fixture checks do not establish
-support in an installed release.
+The [0.1.0-beta downloads](https://github.com/Aixand/aixand-suite/releases/tag/suite/v0.1.0-beta) are for fresh installs of Suite, Client, and Server. Usage guides and screenshots describe this checkout. Check the release notes for installed capabilities.
 
 ## Platforms
 
@@ -30,8 +28,13 @@ are not notarized. See [installation](../../README.md#installation).
 | Native skills | Managed-chat delivery still needs qualification |
 | Advanced workflows | Compatible Runner, effect host, and advertised capabilities required |
 | Connect | Separate network/pairing setup; see its managed-helper and Windows execution limits |
-| Vox | Source included; voice runtimes/packages excluded from alpha.3 downloads |
-| Updates | Alpha.3 supports signed checks; alpha.1/alpha.2 need installer upgrade first |
+| Vox | Available as source. The beta installers omit voice runtimes. |
+| Updates | The signed application feeds currently offer alpha.7. See [Install updates](../guides/updates.md). |
+
+Suite and Server beta bundle Undercurrent and Carrier **0.1.0-beta.1**,
+Agent Manager **0.1.3-beta.1**, Conversation Manager **0.1.2-beta**, and
+MCP, Prompt, and Skill Managers **0.1.0-beta.1**. Runner and Orchestration
+MCP are bundled at **0.1.0-alpha.2**.
 
 Components have independent versions. IR crates remain `0.1.0-alpha.1`; document
 specifications 0.1/0.2 are separate. Installed updates require a compatible plan,

@@ -1,6 +1,6 @@
 # Qualify a browser call
 
-Use this procedure only after resolving the [controller and SDK gaps](../reference/implementation-status.md). It preserves the source UI walkthrough for a future qualification; the current checkout does not establish a working call. Prepare the [locked environment](README.md#setup-contract) first. Voice is excluded from published alpha.3 downloads.
+Use this procedure only after resolving the [controller and SDK gaps](../reference/implementation-status.md). It preserves the source UI walkthrough for a future qualification; the current checkout does not establish a working call. Prepare the [locked environment](README.md#setup-contract) first. Voice setup requires a source checkout.
 
 ## Open the call interface
 

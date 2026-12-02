@@ -25,7 +25,7 @@ provider access and can consume quota.
 | Check terminal execution | [Terminals](terminals.md) |
 | Connect Client to Server | [Remote access](remote-access.md) |
 | Transfer a file/project | [Connect](../../services/connect/README.md#verify-your-first-transfer) |
-| Start a voice call | [Vox](../../services/vox/README.md#verify-a-first-call); separate source setup, excluded from alpha.3 downloads |
+| Start a voice call | [Vox](../../services/vox/README.md#verify-a-first-call). Voice setup requires a source checkout. |
 
 ## Run a workflow without a provider
 

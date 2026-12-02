@@ -28,7 +28,7 @@ flowchart LR
 | Shared conversation contract | JSON and reference docs retained; Web renders returned links | Legacy service/stdio adapter absent; normalized Orchestration MCP is a different boundary |
 | Durable investigations | VoxTools retains phases/idempotency and restart reconciliation logic | Not verified reachable through current controller/bridge; do not promise end-to-end launches |
 | Capability detection | Interpreter existence and inclusion gates only | No SDK/model/tool readiness check |
-| Release | README explicitly excludes voice/Vox from alpha.3 downloads | Source setup is a separate qualification path |
+| Release | The beta installers omit Vox and voice runtimes | Source setup is a separate qualification path |
 
 ## Required follow-through before operational claims
 

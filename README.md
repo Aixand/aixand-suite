@@ -10,8 +10,8 @@
   projects and reusable resources on your computer or a separate workspace host.
 </p>
 <p align="center">
-  <a href="https://github.com/Aixand/aixand-suite/releases/tag/suite/v0.1.0-alpha.3">
-    <img src="https://img.shields.io/badge/release-0.1.0--alpha.3-orange" alt="Release: 0.1.0-alpha.3">
+  <a href="https://github.com/Aixand/aixand-suite/releases/tag/suite/v0.1.0-beta">
+    <img src="https://img.shields.io/badge/release-0.1.0--beta-orange" alt="Release: 0.1.0-beta">
   </a>
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0">
@@ -29,8 +29,8 @@
 
 Work with Codex/OpenCode environments, managed conversations, native terminals,
 projects, prompts, skills and MCP tools. Provider capabilities determine available
-controls. This **0.1.0-alpha.3** release is for evaluation; Vox source is included,
-but voice runtimes/packages are excluded from downloads. See [compatibility](docs/reference/compatibility.md).
+controls. Vox is available as source. The beta installers omit voice runtimes.
+See [compatibility](docs/reference/compatibility.md).
 
 ## Choose an application
 
@@ -53,7 +53,7 @@ Server does not serve a browser interface at `/`. Follow [remote access](docs/gu
 
 ## Installation
 
-[Download Suite, Server or Client](https://github.com/Aixand/aixand-suite/releases/tag/suite/v0.1.0-alpha.3).
+[Download 0.1.0-beta for Suite, Server, or Client](https://github.com/Aixand/aixand-suite/releases/tag/suite/v0.1.0-beta) for a fresh install.
 Native applications include their application runtimes; provider tools/sign-in
 are separate. No source checkout or developer toolchain is required.
 **Installing with an agent?** Give it [the installation instructions](agent-installation-instruction.md).
@@ -128,9 +128,9 @@ Transport, exact Origin, session and CSRF are separate checks. Use the
 
 ## Updates
 
-[Update guides](docs/guides/updates.md) explain host tools versus native application
-updates. Alpha.3 supports signed checks; alpha.1/alpha.2 require an installer upgrade
-first. Installation still requires confirmation. See [change history](CHANGELOG.md).
+The signed application feeds currently offer **0.1.0-alpha.7**. Follow
+[Install updates](docs/guides/updates.md) for application, workspace host, and
+tool updates. See [change history](CHANGELOG.md).
 
 ## Local development
 

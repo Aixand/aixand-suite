@@ -78,7 +78,7 @@ Choose the application according to the user's request:
 | **Server** | Host that will store the workspace and run its agents and tools |
 | **Client** | Desktop computer connecting to an existing Server; no local backend |
 
-The documented release is **0.1.0-alpha.3**, for Windows x86_64, macOS ARM64,
+The fresh-install release is **0.1.0-beta**, for Windows x86_64, macOS ARM64,
 and Linux x86_64. Full Suite and Server payloads require Windows build 26200,
 macOS 26.5.1, or Linux glibc 2.35 or newer. Linux Suite/Client use Debian packages;
 Server also supports Fedora. Client still requires its native WebView and TLS
@@ -89,8 +89,8 @@ See [platform requirements](docs/reference/compatibility.md#platforms) and
 Inspect the OS's installed application list and existing Aixand launchers. If
 `aixand-server` is already available, use `aixand-server status` to inspect its
 workspace before changing anything. Preserve existing installation paths,
-workspace data, saved installation modes, and provider accounts. An existing
-installation is an update or repair task, not a fresh empty workspace.
+workspace data, saved installation modes, and provider accounts. For an existing
+installation, follow [Install updates](docs/guides/updates.md) or the repair guidance.
 
 ## Step 2: Download the matching installer
 
@@ -99,26 +99,25 @@ the selected application. The official routes are:
 
 | Application | Linux/macOS script | Windows PowerShell script |
 | --- | --- | --- |
-| Suite | `https://installer.aixand.org/aixand-suite` | `https://installer.aixand.org/aixand-suite/install.ps1` |
-| Server | `https://installer.aixand.org/aixand-suite/server` | `https://installer.aixand.org/aixand-suite/server/install.ps1` |
-| Client | `https://installer.aixand.org/aixand-suite/client` | `https://installer.aixand.org/aixand-suite/client/install.ps1` |
+| Suite | `https://installer.aixand.org/aixand-suite?version=0.1.0-beta` | `https://installer.aixand.org/aixand-suite/install.ps1?version=0.1.0-beta` |
+| Server | `https://installer.aixand.org/aixand-suite/server?version=0.1.0-beta` | `https://installer.aixand.org/aixand-suite/server/install.ps1?version=0.1.0-beta` |
+| Client | `https://installer.aixand.org/aixand-suite/client?version=0.1.0-beta` | `https://installer.aixand.org/aixand-suite/client/install.ps1?version=0.1.0-beta` |
 
 For Linux/macOS, replace the URL for Server or Client as needed:
 
 ```sh
-curl -fsSL https://installer.aixand.org/aixand-suite -o install-aixand.sh
+curl -fsSL 'https://installer.aixand.org/aixand-suite?version=0.1.0-beta' -o install-aixand.sh
 ```
 
 For Windows, replace the URL for Server or Client as needed:
 
 ```powershell
-Invoke-WebRequest -UseBasicParsing 'https://installer.aixand.org/aixand-suite/install.ps1' -OutFile install-aixand.ps1
+Invoke-WebRequest -UseBasicParsing 'https://installer.aixand.org/aixand-suite/install.ps1?version=0.1.0-beta' -OutFile install-aixand.ps1
 ```
 
 Inspect the downloaded script before execution. It selects a native release
-package and checks its expected size and SHA-256 digest. If the user requested
-an exact release, use its release download rather than assuming the default
-installer channel will always select alpha.3. Record the actual selected version.
+package and checks its expected size and SHA-256 digest. Keep the version query when selecting an installation route for this beta.
+Record the installed version.
 
 Optional download-only verification uses these commands on the respective OS:
 
@@ -159,7 +158,7 @@ interactions the agent cannot operate, then continue verification.
 Windows downloads are unsigned and macOS downloads are not notarized. Report OS
 blocks accurately; do not disable system security controls to make installation
 appear successful. If PowerShell policy blocks the script, use the native
-installer from the [official release downloads](https://github.com/Aixand/aixand-suite/releases/tag/suite/v0.1.0-alpha.3)
+installer from the [official release downloads](https://github.com/Aixand/aixand-suite/releases/tag/suite/v0.1.0-beta)
 or ask the user to follow their organization's approved execution method.
 
 ## Step 4: Complete the chosen application's setup

@@ -10,28 +10,31 @@ password. Downloads cover Windows x86_64, macOS Apple Silicon, and Linux x86_64.
 Client requires the OS WebView and native TLS dependencies; Windows setup can
 install WebView2.
 
-Windows alpha.3 installers are unsigned; macOS downloads are not notarized.
-The OS may warn or block installation.
+These commands install **0.1.0-beta** on a fresh system. For an existing
+installation, follow [Install updates](../guides/updates.md).
+
+Windows installers are unsigned. macOS builds use ad hoc signatures and ship
+without notarization. The OS may warn or block installation.
 
 ## Windows
 
 Run in native x64 PowerShell:
 
 ```powershell
-Invoke-WebRequest -UseBasicParsing 'https://installer.aixand.org/aixand-suite/client/install.ps1' -OutFile install-aixand-client.ps1
+Invoke-WebRequest -UseBasicParsing 'https://installer.aixand.org/aixand-suite/client/install.ps1?version=0.1.0-beta' -OutFile install-aixand-client.ps1
 .\install-aixand-client.ps1 -Mode Install
 ```
 
 Complete the installer dialogs, then open **Aixand Client** from your applications.
 You can also download the matching installer from the
-[release download table](https://github.com/Aixand/aixand-suite/releases/tag/suite/v0.1.0-alpha.3).
+[release download table](https://github.com/Aixand/aixand-suite/releases/tag/suite/v0.1.0-beta).
 
 ## Linux and macOS
 
 Run in a terminal:
 
 ```sh
-curl -fsSL https://installer.aixand.org/aixand-suite/client | sh -s -- --install
+curl -fsSL 'https://installer.aixand.org/aixand-suite/client?version=0.1.0-beta' | sh -s -- --install
 ```
 
 - **Linux:** complete the Debian package installation; `sudo` and `apt-get` are required.
