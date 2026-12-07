@@ -22,7 +22,7 @@ import { useClaudeMigration } from '../agents/useClaudeMigration'
 import { ConversationInfo } from '../chats/ConversationInfo'
 import { DeleteConversation } from '../chats/DeleteConversation'
 import { CopyButton, MessageContent } from '../chats/MessageContent'
-import type { Workspace } from './model'
+import { defaultChatProfile, type Workspace } from './model'
 import { NewProject } from '../projects/NewProject'
 import { ProjectFilesPane, ProjectFilesResize } from '../projects/ProjectFilesPane'
 import { projectFilesCompact, subscribeProjectFilesLayout } from '../projects/files'
@@ -243,7 +243,7 @@ function ChatSurface({ workspace: w, navigate, chatId, supervisionId, supervisin
   const [discoveryOpen, setDiscoveryOpen] = useState(false)
   const [terminalSetupOpen, setTerminalSetupOpen] = useState(false)
   const [discoveryJobId, setDiscoveryJobId] = useState<string | null>(null)
-  const defaultAgent = w.chatProfiles.find((p) => p.preferred)?.id ?? w.chatProfiles.find((p) => !p.automatic && p.ready !== false)?.id ?? w.chatProfiles[0]?.id ?? ''
+  const defaultAgent = defaultChatProfile(w.chatProfiles)?.id ?? ''
   const agent = configuration.profileId || defaultAgent
   const setAgent = (profileId: string) => composer.configure({ profileId })
   const modelChoice = configuration.modelChoice
@@ -315,7 +315,8 @@ function ChatSurface({ workspace: w, navigate, chatId, supervisionId, supervisin
     } : w.chatProfiles.find((p) => p.id === agent)
   const managedProfile = profile && ['codex', 'opencode', 'claude', 'antigravity', 'copilot'].includes(profile.provider)
   const providerChoice = profile?.provider ?? ''
-  const providerName = (id: string) => w.agents.catalog?.capabilities.find(row => row.provider === id)?.label ??
+  const providerName = (id: string) => (id === 'claude' ? w.agents.catalog?.backends?.find(row => row.id === 'claude-sdk')?.label : undefined) ??
+    w.agents.catalog?.capabilities.find(row => row.provider === id)?.label ??
     ({ codex: 'Codex', claude: 'Claude', antigravity: 'Antigravity', opencode: 'OpenCode' } as Record<string, string>)[id] ?? id
   const providerOptions: SelectOption[] = [...new Set(w.chatProfiles.map(p => p.provider))].map(id => ({ id, label: providerName(id) }))
   const effectiveBackend = retainedChat ? retainedChat.backendRoute === 'managed' ? retainedChat.backend ?? '' : '' : backendChoice || (profile && ['claude', 'opencode', 'antigravity', 'copilot'].includes(profile.provider) ?
@@ -330,7 +331,7 @@ function ChatSurface({ workspace: w, navigate, chatId, supervisionId, supervisin
   noticeContext.current = { composer, scope: noticeScope }
   const draftReadiness = notice?.scope === noticeScope && notice.setup ? notice.setup : catalogReadiness
   const terminalAvailable = Boolean(!activePreview && catalogProfile && profileTerminalAvailable(w.agents.catalog, catalogProfile))
-  const catalogTerminalFallback = terminalAvailable && (draftReadiness?.ready === false || backendOption?.available === false || !backendOption && profile?.provider !== 'codex')
+  const catalogTerminalFallback = profile?.provider !== 'claude' && terminalAvailable && (draftReadiness?.ready === false || backendOption?.available === false || !backendOption && profile?.provider !== 'codex')
   useEffect(() => {
     if (notice?.tone !== 'success') return
     const timer = setTimeout(() => {
@@ -344,7 +345,7 @@ function ChatSurface({ workspace: w, navigate, chatId, supervisionId, supervisin
   const usesAppServer = (['codex', 'claude', 'antigravity'].includes(profile?.provider ?? '') || Boolean(backendOption)) && !activeRun
   const activeChat = activePreview?.chat ? w.chats.snapshots[activePreview.id] : undefined
   const catalogDraft = !activePreview && usesAppServer && !catalogTerminalFallback
-  const resourcePickerProps = { agents: w.agents, provider: profile?.provider as import('../agents/client').Provider ?? 'codex', profile: profile?.name ?? '',
+  const resourcePickerProps = { agents: w.agents, provider: profile?.provider as import('../agents/client').Provider ?? 'codex', profile: profile?.automatic ? null : profile?.name ?? '',
     applicationPreset: suiteTools && backendOption?.controls.suiteTools !== false ? 'controller' as const : 'basic' as const, cwd: selectedProject?.path,
     backend: catalogTerminalFallback ? undefined : backendOption?.id, mode: catalogTerminalFallback ? 'terminal' as const : 'backend' as const,
     value: resources, onChange: setResources, disabled: busy || Boolean(pendingAttempt) }
@@ -360,7 +361,7 @@ function ChatSurface({ workspace: w, navigate, chatId, supervisionId, supervisin
     ...(modelChoice.profileId === agent && modelChoice.value ? { model: modelChoice.value } : {}),
   } : undefined)
   const readiness = notice?.scope === noticeScope && notice.setup ? notice.setup : discovery.setup ?? catalogReadiness
-  const terminalFallback = catalogTerminalFallback || terminalAvailable && readiness?.ready === false
+  const terminalFallback = catalogTerminalFallback || profile?.provider !== 'claude' && terminalAvailable && readiness?.ready === false
   const nativeModelDiscovery = Boolean(profile && (terminalFallback || catalogDraft && !nativeCatalogBackend))
   const nativeModels = useProfileModels(w.agents, nativeModelDiscovery && profile ? {
     id: agent, provider: profile.provider, profile: profile.automatic ? null : profile.name, auth: catalogProfile?.auth,
@@ -956,8 +957,7 @@ function ChatSurface({ workspace: w, navigate, chatId, supervisionId, supervisin
   }
 
   function selectProvider(value: string) {
-    const candidates = w.chatProfiles.filter(p => p.provider === value)
-    const selected = candidates.find(p => p.preferred) ?? candidates.find(p => !p.automatic && p.ready !== false) ?? candidates[0]
+    const selected = defaultChatProfile(w.chatProfiles, value)
     if (selected) selectAgent(selected.id)
   }
 
@@ -1872,7 +1872,7 @@ function ChatSurface({ workspace: w, navigate, chatId, supervisionId, supervisin
       { label: readiness.code === 'credential_required' ? 'Configure chat credentials' : 'Review provider setup',
         onPress: () => navigate(readiness.code === 'credential_required' && catalogProfile ?
           `agents/profiles?provider=${encodeURIComponent(catalogProfile.provider)}&profile=${encodeURIComponent(catalogProfile.id)}` : 'agents/providers') },
-      ...(selectedReadiness?.terminal?.ready ? [{ label: 'Open terminal', onPress: () => setTerminalSetupOpen(true) }] : []),
+      ...(terminalAvailable ? [{ label: 'Open terminal', onPress: () => setTerminalSetupOpen(true) }] : []),
     ],
   })
   if (!creationIncomplete && activeChat?.initialConfiguration && activeChat.initialConfiguration.state !== 'ready') composerNotices.push({

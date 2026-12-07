@@ -6,6 +6,7 @@ import type { AgentJob } from '../agents/client'
 import type { AgentsModel } from '../agents/model'
 import { isPendingOperation, OperationStatus } from '../agents/AgentOperations'
 import { InstallationProgress } from '../agents/InstallationProgress'
+import { SdkCredentials } from '../agents/SdkCredentials'
 import { nameError } from '../agents/names'
 import { OnboardingScreen } from './OnboardingScreen'
 import { AgentSetupWorkspace } from './AgentSetupWorkspace'
@@ -42,6 +43,7 @@ export function AgentOnboarding({ agents, preview = false, mode, onModeChange, o
   const provider = p?.current && p.selected.includes(p.current) ? p.current : p?.selected[0] ?? snapshot.providers[0]?.provider ?? ''
   const { draft, native, logins, pending: providerPending, ready: loginReady } = setupAccount(provider, p, catalog, operations)
   const profileMatches = setupProfileMatches(provider, p, catalog, operations)
+  const claudeProfile = provider === 'claude' ? catalog?.profiles.find(row => row.provider === provider && row.profile === draft.nativeProfile) : undefined
   const disabled = busy || !setup.connected || setup.loading
   const loginNameError = nameError(draft.loginName, logins.map(row => row.auth))
   const profileNameError = profileMatches ? '' : nameError(draft.profileName,
@@ -109,6 +111,13 @@ export function AgentOnboarding({ agents, preview = false, mode, onModeChange, o
   }
   async function deferProvider() {
     if (p) await setup.save(withDraft(p, provider, { deferred: true }))
+  }
+  async function createClaudeChatProfile() {
+    if (!p || providerPending || profileNameError) return
+    const profileRequestId = draft.profileRequestId ?? randomUUID()
+    const saved = await setup.save(withDraft(p, 'claude', { profileRequestId, operationId: null }))
+    const identity = await setup.createProfile('claude', draft.profileName, undefined, profileRequestId)
+    await setup.save(withDraft(saved, 'claude', { nativeProfile: draft.profileName, profileIdentity: identity }))
   }
   function selectProvider(id: SetupProvider) {
     if (!p) return
@@ -234,7 +243,7 @@ export function AgentOnboarding({ agents, preview = false, mode, onModeChange, o
         onSelectionChange={selected => void act(() => setup.save({ ...p, selectionInitialized: true, selectionExplicit: true, selected }))}
         onRefresh={() => void act(setup.detect)}
         onContinue={() => selectProvider(p.selected.includes(provider) ? provider : p.selected[0])} />}
-      accountContent={<AgentAccounts key={provider} progress={p} provider={provider} catalog={catalog} operations={operations}
+      accountContent={<><AgentAccounts key={provider} progress={p} provider={provider} catalog={catalog} operations={operations}
         choice={loginChoice} disabled={disabled || !!providerPending && draft.done} errors={{ login: loginNameError, profile: profileNameError }} renderOperation={renderJob}
         actions={{
           choose: value => {
@@ -280,7 +289,13 @@ export function AgentOnboarding({ agents, preview = false, mode, onModeChange, o
             if (draft.nativeProfile) await setup.checkProfile(provider, draft.nativeProfile)
             else await setup.detect()
           }),
-        }} />}
+        }} />
+        {provider === 'claude' && agents && !preview && <div className="setup-section-content">
+          {claudeProfile ? <SdkCredentials key={claudeProfile.id} agents={agents} profile={claudeProfile} disabled={disabled || !!providerPending} compact />
+            : <Button variant="secondary" disabled={disabled || !!providerPending || !!profileNameError}
+              onPress={() => void act(createClaudeChatProfile)}>Create profile for Chat</Button>}
+        </div>}
+      </>}
       profileContent={<AgentProfile progress={p} provider={provider} catalog={catalog} operations={operations}
         disabled={disabled || !!providerPending && draft.done} error={profileNameError} profileMatches={profileMatches}
         onNameChange={profileName => editDraft({ profileName })}

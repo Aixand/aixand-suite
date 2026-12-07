@@ -108,7 +108,7 @@ export function ProfileForm({ agents: a, profile, formId, disabled, error, act, 
         <p className="ws-note">Set up {providerLabel(provider)} to connect an account and finish this profile.</p>
         <Button variant="secondary" disabled={disabled} onPress={continueSetup}>Set up provider<Icon name="arrow-right" /></Button>
       </div>}
-      {provider === 'claude' && !creating ? <ClaudeAccounts agents={a} profile={profile} disabled={disabled} navigate={navigate}
+      {provider === 'claude' && !creating && capability?.authMode !== 'native' && profile.authMode !== 'native' ? <ClaudeAccounts agents={a} profile={profile} disabled={disabled} navigate={navigate}
         onSelectionChange={claudeAccountId => setAccountChanges(value => ({ ...value, claudeAccountId }))} /> : capability?.authMode === 'native' ? <section className="agents-form-section">
         <p>{capability.homeScope === 'shared'
           ? 'These profiles share the provider’s settings, conversation history, and OS login. Signing in applies to all of them.'

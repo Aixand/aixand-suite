@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export const ONBOARDING_PROVIDERS = ['codex', 'opencode'] as const;
+export const ONBOARDING_PROVIDERS = ['codex', 'opencode', 'claude'] as const;
 export const onboardingProviderSupported = (value: string) => ONBOARDING_PROVIDERS.some(provider => provider === value);
 
 const provider = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/);
@@ -59,7 +59,7 @@ export const onboardingSaveSchema = z.object({
 }).strict().refine(({ progress }) => progress.selected.every(onboardingProviderSupported)
   && (progress.current === null || onboardingProviderSupported(progress.current))
   && Object.keys(progress.drafts).every(onboardingProviderSupported),
-{ message: 'Suite onboarding supports Codex and OpenCode.' });
+{ message: 'Choose a supported provider for setup.' });
 
 export type OnboardingProgress = z.infer<typeof onboardingProgressSchema>;
 export type OnboardingState = OnboardingProgress & { revision: number };

@@ -18,11 +18,12 @@ import time
 from conversation_manager import ConversationError
 from orchestration_mcp.executions import ExecutionServices
 from chat_state import ACTIVE_TERMINALS, ChatState, database_path
+from application.chat_titles import title_from_message
 from application.services.projects import Projects
 from application.services.spawn_access import SpawnAccess
 
 
-BACKENDS = {"codex": "native-codex", "opencode": "opencode-native"}
+BACKENDS = {"codex": "native-codex", "opencode": "opencode-native", "claude": "claude-sdk"}
 
 
 def checked(value):
@@ -235,11 +236,13 @@ class SuiteChats:
         )
         self.state = ChatState(path)
         self.db = self.state.connect(True)
+        self.claude_credentials = adapter.claude_credentials() if callable(getattr(adapter, "claude_credentials", None)) else None
         self.executions = executions or ExecutionServices(
             path.with_suffix(".executions"),
             config=manager.config_path,
             manager_home=manager.root.parent,
             runtime_home=adapter.runtime.connection_options["home"],
+            resolve_claude_credential=self.claude_credentials.resolve if self.claude_credentials else None,
         )
         self.locks, self.watchers, self.fingerprints = {}, {}, {}
         self.history_views = {}
@@ -724,7 +727,7 @@ class SuiteChats:
                 or args.get("backend", BACKENDS[provider]) != BACKENDS[provider]
             ):
                 raise ConversationError(
-                    "unsupported", "Choose native Codex or native OpenCode for SDK chat"
+                    "unsupported", "Choose a supported chat backend for this provider"
                 )
             unsupported = {
                 name for name in ("deviceId", "initialConfig") if args.get(name)
@@ -739,14 +742,23 @@ class SuiteChats:
                 )
             manager = self.adapter.clients[provider].manager
             target = (
-                manager.resolve_profile(args["profile"])
-                if args.get("profile") is not None
+                manager.resolve_profile(args.get("profile"))
+                if args.get("profile") is not None or provider == "claude"
                 else await asyncio.to_thread(
                     manager.select_profile, model=args.get("model")
                 )
             )
             if isinstance(target, dict):
                 target = manager.resolve_profile(target["profile"])
+            credential = self.claude_credentials.assigned(target.profile_id) if provider == "claude" and self.claude_credentials else None
+            model = args.get("model")
+            if provider == "claude":
+                if not credential:
+                    raise ConversationError("credential_required", "Assign an Anthropic API key to this Claude profile to use Chat")
+                if args.get("suiteTools") or args.get("applicationPreset") == "controller":
+                    raise ConversationError("unsupported", "Claude Chat does not support Suite orchestration tools")
+                if not model:
+                    model = (await self.adapter.clients[provider].get_profile(target)).get("model")
             project = (
                 self.projects.find(args.get("projectId"))
                 if args.get("projectId")
@@ -799,7 +811,7 @@ class SuiteChats:
                 cwd=cwd,
                 title="New conversation",
                 mode=args.get("mode", "chat"),
-                model=args.get("model"),
+                model=model,
                 project=project["name"] if project else args.get("project", ""),
                 projectId=project["id"] if project else None,
                 labels=args.get("labels", {}),
@@ -809,6 +821,8 @@ class SuiteChats:
                 createdAt=now,
                 updatedAt=now,
             )
+            if credential:
+                record["claudeCredentialId"] = credential["id"]
             self.save(record)
         if record.get("suiteToolsRequested"):
             try:
@@ -820,12 +834,14 @@ class SuiteChats:
                 self.save(record)
                 raise
         settings = deepcopy(record.get("resourceSnapshot", {}).get("settings", {}))
-        if args.get("model"):
-            settings["model"] = args["model"]
+        if record.get("model"):
+            settings["model"] = record["model"]
         if record.get("permissionMode"):
             settings["access"] = launch_access(
                 record["provider"], record["permissionMode"]
             )
+        if record["provider"] == "claude":
+            settings["access"] = {"permission_mode": "ask"}
         operation = await self.executions.execute(
             "start_conversation",
             dict(
@@ -835,6 +851,7 @@ class SuiteChats:
                 settings=settings,
                 operation_id=record["startupOperation"],
             ),
+            **({"claude_credential_id": record["claudeCredentialId"]} if record["provider"] == "claude" else {}),
         )
         record.update(
             startupStatus=operation["status"],
@@ -852,6 +869,7 @@ class SuiteChats:
     def command_output(self, record, args, result):
         if "title" in result:
             record["title"] = result["title"]
+            record.pop("titlePending", None)
         if "output" in result:
             output = result["output"]
             text = (
@@ -960,13 +978,13 @@ class SuiteChats:
         ):
             raise ConversationError(
                 "unsupported",
-                "Resource preview supports native Codex/OpenCode conversations",
+                "Choose a supported conversation backend for resource preview",
             )
         cwd = str(Path(args.get("cwd") or self.adapter.cwd).expanduser().resolve())
         if not Path(cwd).is_dir():
             raise ConversationError("validation", "Choose an existing workspace")
         manager = self.adapter.clients[provider].manager
-        target = manager.resolve_profile(args["profile"]) if args.get("profile") is not None else await asyncio.to_thread(manager.select_profile, model=args.get("model"))
+        target = manager.resolve_profile(args.get("profile")) if args.get("profile") is not None or provider == "claude" else await asyncio.to_thread(manager.select_profile, model=args.get("model"))
         if isinstance(target, dict):
             target = manager.resolve_profile(target["profile"])
         snapshot, report = await asyncio.to_thread(
@@ -975,7 +993,7 @@ class SuiteChats:
             cwd,
             instruction_layers=self.instruction_defaults.layers(provider, target, args.get("resources") or {}),
         )
-        if args.get("applicationPreset") == "controller":
+        if args.get("applicationPreset") == "controller" and provider != "claude":
             report["items"].append(
                 dict(
                     id="suite-tools",
@@ -1188,6 +1206,7 @@ class SuiteChats:
             "chat-mark-read",
             "chat-metadata",
             "chat-create-status",
+            "chat-backend-resume",
             "chat-open",
             "chat-history",
             "chat-commands",
@@ -1249,6 +1268,13 @@ class SuiteChats:
             return {"metadata": record.get("metadata", {})}
         if op == "chat-create-status":
             return await self.creation_status(record)
+        if op == "chat-backend-resume":
+            if record["provider"] != "claude":
+                raise ConversationError("unsupported", "Unsupported Suite operation: " + op)
+            if record.get("startupStatus") != "completed":
+                raise ConversationError("conflict", "Only a confirmed Claude conversation can be resumed")
+            await self.executions.reconnect_conversation(record["sdkExecutionId"], operation_id=args["key"])
+            return await self.snapshot(record["id"])
         if op == "chat-open":
             if args.get('around'):
                 page = self.search_index.page(record['id'], args)
@@ -1304,6 +1330,8 @@ class SuiteChats:
             result = await self.call(retained[1], json.loads(retained[2]))
             if op == "chat-command":
                 self.command_output(record, args, result)
+            if op == "chat-send" and title_from_message(record, args["text"]):
+                self.save(record)
             return await self.snapshot(record["id"])
         state = await self.call("inspect_conversation", cid)
         active = (state.get("active_turn") or {}).get("turn_id")
@@ -1449,8 +1477,9 @@ class SuiteChats:
         if op == "chat-command":
             self.command_output(record, args, result)
         record["updatedAt"] = time.time() * 1000
-        if op == "chat-send" and record["title"] == "New conversation":
-            record["title"] = args["text"][:80]
+        if op == "chat-send" and not title_from_message(record, args["text"]):
+            if record["title"] == "New conversation" and not record.get("originChatId"):
+                record["title"] = args["text"][:80]
         self.save(record)
         snapshot = await self.snapshot(record["id"])
         self.output(dict(type="chat-updated", chat=snapshot))

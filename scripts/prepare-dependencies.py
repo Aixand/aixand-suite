@@ -18,7 +18,8 @@ import dependencies
 PYTHON_VERSION = '3.12.14'
 PROFILE = ROOT / '.aixand/dev/sources.json'
 SUITE_PROJECTS = ('workflow/runner/python', 'sdks/python', 'services/connect', 'mcps/orchestration')
-EXTRAS = {'aixand-lib-local-runtime': '[websocket]', 'aixand-agent-manager': '[mcp,undercurrent]'}
+EXTRAS = {'aixand-lib-local-runtime': '[websocket]', 'aixand-agent-manager': '[mcp,undercurrent]',
+          'aixand-conversation-manager': '[claude-sdk]'}
 SOURCE_PROJECTS = {
     **{name: (f'manager-suites/{name}', f'aixand-{name}', name.replace('-', '_'))
        for name in dependencies.MANAGERS},

@@ -121,7 +121,7 @@ export function Providers({ agents: a, navigate, workspace, route = 'agents/prov
             ...(sdk.version !== sdk.requiredVersion ? [{ id: 'sdk-required', label: 'Required version', value: sdk.requiredVersion }] : []),
         ]}/>
       {sdk.error && <p className="agents-error">{sdk.error}</p>}
-      {!sdk.available && <Button variant="secondary" disabled={!connected || !!busy || !!pending} onPress={() => {
+      {!sdk.available && provider.provider !== 'claude' && <Button variant="secondary" disabled={!connected || !!busy || !!pending} onPress={() => {
                 setBusy(provider.provider);
                 setError('');
                 void a.request<AgentJob>('agent-operation-start', { key: randomUUID(), provider: provider.provider,

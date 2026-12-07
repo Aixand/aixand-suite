@@ -487,6 +487,36 @@ test('unread completion survives refresh and clears automatically when the lates
   expect(fixture.errors).toEqual([])
 })
 
+test('a parent and its attached conversation keep independent unread states', async ({ page }) => {
+  const fixture = await delayedChats(page, { child: true })
+  const history = page.getByRole('region', { name: 'Recent conversations', exact: true })
+  const parent = history.getByRole('button', { name: /^Second conversation/ })
+  const child = history.getByRole('button', { name: /^Attached conversation/ })
+  const expand = history.getByRole('button', { name: 'Expand sessions spawned from Second conversation', exact: true })
+  await expect(expand).toBeVisible()
+  fixture.emitCreated({ ...fixture.second, revision: 2, latestCompletedTurnId: 'second-turn', lastReadTurnId: 'second-turn' })
+  const attached = fixture.chats.get(fixture.childId)!
+  fixture.emitCreated({ ...attached, revision: attached.revision + 1, latestCompletedTurnId: attached.turnId,
+    items: [...attached.items, { id: 'child-reply', type: 'agentMessage', text: 'Finished the attached task.' }] })
+
+  await expand.click()
+  await expect(child.locator('.chat-unread-indicator')).toBeVisible()
+  await expect(parent.locator('.chat-unread-indicator')).toHaveCount(0)
+  await openChat(page, 'Second conversation')
+  await expect(child.locator('.chat-unread-indicator')).toBeVisible()
+
+  await openChat(page, 'First conversation')
+  fixture.emitCreated({ ...fixture.second, revision: 3, turnId: 'parent-reply-turn', latestCompletedTurnId: 'parent-reply-turn',
+    items: [...fixture.second.items, { id: 'parent-reply', type: 'agentMessage', text: 'Finished the parent task.' }] })
+  await expect(parent.locator('.chat-unread-indicator')).toBeVisible()
+  await openChat(page, 'Attached conversation')
+  await expect(child).not.toHaveAttribute('data-unread')
+  await expect(parent.locator('.chat-unread-indicator')).toBeVisible()
+  await openChat(page, 'Second conversation')
+  await expect(parent).not.toHaveAttribute('data-unread')
+  expect(fixture.operations.filter(op => op.op === 'chat-mark-read').map(op => op.args.chatId)).toEqual([fixture.childId, secondId])
+})
+
 test('a completed reply stays unread while viewing older messages', async ({ page }) => {
   const fixture = await delayedChats(page, { running: true })
   fixture.first.items = Array.from({ length: 40 }, (_, index) => ({ id: `reply-${index}`, type: 'agentMessage', text: `Paragraph ${index}\n\n` + 'A long response. '.repeat(60) }))

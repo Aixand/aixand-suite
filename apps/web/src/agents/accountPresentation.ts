@@ -24,6 +24,17 @@ export function accountStatusLabel(account?: AccountObservation) {
 }
 
 export async function saveProfileChanges(agents: AgentsModel, profile: Profile, changes: ProfileChanges) {
+  if (profile.provider === 'claude' && ('sdkCredential' in changes || 'sdkAuthentication' in changes)) {
+    const { sdkCredential, sdkAuthentication, ...other } = changes
+    if (sdkAuthentication === 'profile-login') throw new Error('Claude Chat requires an Anthropic API key.')
+    if (sdkCredential !== undefined) {
+      const current = await agents.request<{ revision: string }>('agent-profile-get', { provider: profile.provider, profile: profile.profile })
+      await agents.request('sdk-credential-assign', { provider: profile.provider, profile: profile.profile, name: sdkCredential,
+        expectedRevision: current.revision })
+    }
+    if (!Object.keys(other).length) return
+    changes = other
+  }
   // Catalogs from older companions remain usable during a rolling upgrade.
   if (!profile.authentication) {
     if ('auth' in changes) await agents.request('switch-auth', { provider: profile.provider, profile: profile.profile, auth: changes.auth })

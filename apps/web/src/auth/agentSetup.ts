@@ -1,7 +1,7 @@
 import type { AgentJob, Catalog, Provider, ProviderInfo } from '../agents/client'
 import { isPendingOperation } from '../agents/operationState'
 
-export const setupProviders = ['codex', 'opencode'] as const
+export const setupProviders = ['codex', 'opencode', 'claude'] as const
 export type SetupProvider = string
 export const setupLabel: Record<SetupProvider, string> = {
   codex: 'Codex', opencode: 'OpenCode', claude: 'Claude Code', antigravity: 'Antigravity', copilot: 'GitHub Copilot',
@@ -129,7 +129,8 @@ export function setupAccount(provider: SetupProvider, progress: SetupState | nul
   const verification = native ? nativeProfile?.readiness?.verification : savedVerification
   const nativeReady = nativeProfile?.readiness?.ready === true
   const nativeSignedIn = native && !!draft.nativeProfile && nativeReady
-  const ready = native ? nativeSignedIn : !!login && ['verified', 'unsupported'].includes(verification ?? '')
+  const ready = native ? nativeSignedIn || provider === 'claude' && nativeProfile?.readiness?.chat?.ready === true
+    : !!login && ['verified', 'unsupported'].includes(verification ?? '')
   return { draft, native, logins, login, job, pending, primaryPending, verification, nativeSignedIn, ready }
 }
 
@@ -164,7 +165,7 @@ export function previewProviders(environment: SetupEnvironment): ProviderInfo[] 
     version: provider === 'codex' ? '0.166.0' : null, path: provider === 'codex' ? '/preview/bin/codex' : null,
     method: provider === 'codex' ? 'installer' : null, canUpdate: false, error: null, activeProfiles: [],
     methods: environment.managedSupported ? [{ id: 'installer', label: 'Managed installation', error: null }] : [],
-    setup: { docs: provider === 'codex' ? 'https://learn.chatgpt.com/docs/codex/cli' : 'https://opencode.ai/v2/docs/',
+    setup: { docs: { codex: 'https://learn.chatgpt.com/docs/codex/cli', opencode: 'https://opencode.ai/v2/docs/', claude: 'https://code.claude.com/docs/en/setup' }[provider],
       verifyCommand: `${provider} --version`,
       methods: [{ id: 'installer', label: 'Managed installation', command: `agent install ${provider} --yes`, error: null }] },
   }))

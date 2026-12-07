@@ -7,7 +7,7 @@ import type { AgentsRequest } from '../agents/protocol.js';
 import { AuthService } from '../auth/auth.service.js';
 import { onboardingProviderSupported, type OnboardingProgress } from '../auth/onboarding.js';
 import { FilesystemService } from '../filesystem/filesystem.service.js';
-import { chatSupportInstalled, reconcileProgress, type ProviderInventory, type Project, type Operations } from './reconcile.js';
+import { chatSupportInstalled, profileSetupReady, reconcileProgress, type ProviderInventory, type Project, type Operations } from './reconcile.js';
 
 @Injectable()
 export class OnboardingService {
@@ -69,7 +69,7 @@ export class OnboardingService {
       if (state.status === 'complete') return state;
       const active = state.selected.filter(provider => !state!.drafts[provider]?.deferred);
       if (active.some(provider => !onboardingProviderSupported(provider)))
-        throw new BadRequestException('Choose Codex or OpenCode before finishing setup.');
+        throw new BadRequestException('Choose a supported provider before finishing setup.');
       if (!active.length) throw new BadRequestException('Set up at least one agent before finishing.');
       const [jobs, inventory] = await Promise.all([
         this.call<Operations>('agent-operations'), this.call<ProviderInventory>('providers'),
@@ -91,8 +91,8 @@ export class OnboardingService {
           throw new ConflictException('A selected profile was replaced. Select it again before finishing.');
         if (draft.auth && profile.auth !== draft.auth)
           throw new ConflictException('A selected profile’s account changed. Refresh agent setup.');
-        const ready = await this.call<{ ready: boolean; reason?: string }>('agent-profile-readiness', { provider, profile: draft.profileName });
-        if (!ready.ready) throw new BadRequestException(ready.reason ?? 'This agent still needs setup.');
+        const ready = await this.call<{ ready: boolean; chat?: { ready: boolean }; reason?: string }>('agent-profile-readiness', { provider, profile: draft.profileName });
+        if (!profileSetupReady(provider, ready)) throw new BadRequestException(ready.reason ?? 'This agent still needs setup.');
         state.drafts[provider] = { ...draft, done: true, profileIdentity: profile.identity };
       }
       const projects = state.projects ?? { directory: '', entries: [], skipped: false };

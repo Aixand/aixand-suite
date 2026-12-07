@@ -9,13 +9,15 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "shared"))
 
 import agent_manager
-from conversation_manager import ConversationError, native_startup_support
+import conversation_manager
+from conversation_manager import ConversationError
 from orchestration_mcp.optional import available
 import undercurrent
 from agent_manager.validation import name as profile_name
+from application.onboarding import SUPPORTED_PROVIDERS, claude_sdk_support
 
 MAX_LINE = 1024 * 1024
-SUPPORTED_PROVIDERS = ("codex", "opencode")
+conversation_startup_support = getattr(conversation_manager, 'conversation_startup_support', conversation_manager.native_startup_support)
 
 
 def sibling(identifier):
@@ -70,6 +72,7 @@ class Adapter:
         self.management = None
         self.discovery = None
         self.inventory_task = None
+        self._claude_credentials = None
         self.active_requests = 0
         self.resetting = False
 
@@ -106,10 +109,46 @@ class Adapter:
         return self.runtime
 
     def backend_catalog(self):
-        return [dict(id=backend, provider=provider, label=label, available=provider in self.clients and native_startup_support(provider)['supported'],
-            default=True, controls={'model': True, 'access': provider == 'codex', 'resources': available('prompts') or available('mcps'), 'suiteTools': True, 'legacyMcpSelection': False},
-            reason=self.provider_errors.get(provider) or native_startup_support(provider)['reason'])
-            for provider, backend, label in (("codex", "native-codex", "Codex"), ("opencode", "opencode-native", "OpenCode"))]
+        rows = []
+        for provider, backend, label in (("codex", "native-codex", "Codex"), ("opencode", "opencode-native", "OpenCode"),
+                                        ("claude", "claude-sdk", "Claude Agent")):
+            support = conversation_startup_support(provider)
+            sdk = claude_sdk_support() if provider == "claude" else None
+            rows.append(dict(id=backend, provider=provider, label=label, default=True,
+                available=provider in self.clients and support['supported'] and (sdk is None or sdk['compatible']),
+                controls={'model': True, 'access': provider == 'codex', 'resources': available('prompts') or available('mcps'),
+                          'suiteTools': provider != 'claude', 'legacyMcpSelection': False},
+                reason=self.provider_errors.get(provider) or support['reason'] or (sdk and sdk['reason']),
+                **({'modelInput': 'text'} if provider == 'claude' else {})))
+        return rows
+
+    def claude_credentials(self):
+        if 'claude' not in self.clients:
+            return None
+        if self._claude_credentials is None:
+            from application.services.claude_credentials import ClaudeCredentials
+            self._claude_credentials = ClaudeCredentials(self.clients['claude'].manager, self.runtime.connection_options['home'])
+        return self._claude_credentials
+
+    async def claude_credential_operation(self, op, args):
+        client = self.require_provider('claude')
+        store = self.claude_credentials()
+        if op == 'sdk-credentials-list':
+            return store.list()
+        if op == 'sdk-credential-save':
+            result = store.save(args)
+        else:
+            profile = await client.get_profile(args['profile'])
+            if args.get('expectedRevision') != profile['revision']:
+                raise ConversationError('conflict', 'The profile changed. Refresh before retrying.')
+            if op == 'sdk-credential-assign':
+                store.assign(profile['profile_id'], args['name'])
+            elif args.get('method') != 'api-key':
+                raise ConversationError('unsupported', 'Claude Chat requires an Anthropic API key')
+            result = {'profile_id': profile['profile_id'], 'sdk_authentication': 'api-key',
+                      'sdk_credential': store.assigned(profile['profile_id'])}
+        emit({'type': 'profiles-changed'})
+        return result
 
     async def catalog(self):
         snapshot = await self.provider_inventory()
@@ -127,7 +166,7 @@ class Adapter:
         return self.clients[provider]
 
     async def provider_inventory(self):
-        snapshot = await sibling('application/onboarding').inventory(self.require_provider('codex'), self.clients)
+        snapshot = await sibling('application/onboarding').inventory(self.require_provider('codex'), self.clients, self.claude_credentials())
         for row in snapshot['providers']:
             for profile in row.get('profiles', []):
                 profile.update(id=row['provider'] + '/' + profile['profile'], auth=None,
@@ -188,7 +227,11 @@ class Adapter:
     async def _execute(self, op, args, *, request_id=None):
         if (args.get('provider') is not None and args['provider'] not in SUPPORTED_PROVIDERS
                 or op == 'claude-accounts' or op.startswith('claude-account-')):
-            raise ConversationError('unsupported', 'Suite v0.1.0-beta supports Codex and OpenCode')
+            raise ConversationError('unsupported', 'This provider or account operation is unavailable in Aixand Suite')
+        if op in {'sdk-credentials-list', 'sdk-credential-save', 'sdk-credential-assign', 'sdk-auth-configure'}:
+            if args.get('provider') != 'claude':
+                raise ConversationError('unsupported', 'Chat credential setup is available for Claude')
+            return await self.claude_credential_operation(op, args)
         if op in {'suite-delegated-tasks', 'suite-delegated-task'}:
             from application.delegated_work import read_delegated_work
             return read_delegated_work(self, op, args)
@@ -212,14 +255,6 @@ class Adapter:
             return await self.chat_store().application.stdio_context(args['chatId'], args['key'])
         if op in {'resource-catalog', 'profile-resources-get', 'profile-resources-set', 'launch-preview', 'instruction-defaults-get', 'instruction-defaults-set'}:
             return await self.chat_store().resource_operation(op, args)
-        if op in {"resource-catalog", "profile-resources-get", "profile-resources-set", "launch-preview",
-                  "sdk-credentials-list", "sdk-credential-save", "sdk-credential-assign", "sdk-auth-configure"}:
-            result = await sibling("application/services/launch_resources").execute(self, op, args)
-            if op == "profile-resources-set":
-                emit({"type": "resources-changed"})
-            elif op in ('sdk-credential-save', 'sdk-credential-assign', 'sdk-auth-configure'):
-                emit({"type": "profiles-changed"})
-            return result
         if op == "backend-catalog":
             return self.backend_catalog()
         if op.startswith("skills-"):
@@ -241,7 +276,8 @@ class Adapter:
         if op == "providers":
             return await self.provider_inventory()
         if op == "agent-profile-readiness":
-            return await sibling('application/onboarding').readiness(self.clients[args['provider']], args['profile'])
+            return await sibling('application/onboarding').readiness(self.clients[args['provider']], args['profile'],
+                self.claude_credentials() if args['provider'] == 'claude' else None)
         if op in {"agent-operations", "agent-operation-start", "agent-operation-cancel", "agent-operation-resolve", "provider-check-updates", "provider-diagnostics"}:
             operations = self.operation_store()
             if op == "agent-operations":
@@ -267,7 +303,8 @@ class Adapter:
             emit({"type": "profiles-changed"})
             return result
         if op == "agent-profile-get":
-            return await sibling('application/onboarding').get_profile(self.clients[args['provider']], args['profile'])
+            return await sibling('application/onboarding').get_profile(self.clients[args['provider']], args['profile'],
+                self.claude_credentials() if args['provider'] == 'claude' else None)
         if op == "agent-management-mcp-context":
             source = self.chat_store().get(args["chatId"])
             if source.get("originChatId") or not source.get("suiteToolContext") or source.get("toolsRevoked") or source.get("profileDeleted"):

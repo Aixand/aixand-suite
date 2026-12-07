@@ -44,6 +44,7 @@ class ExecutionServices:
         conversation_factory=None,
         terminal_factory=None,
         report_transport=None,
+        resolve_claude_credential=None,
     ):
         self.home = Path(home)
         self.config = config
@@ -52,6 +53,7 @@ class ExecutionServices:
         self.conversation_factory = conversation_factory
         self.terminal_factory = terminal_factory
         self.report_transport = report_transport
+        self.resolve_claude_credential = resolve_claude_credential
         self._db = None
         self._conversation_client = None
         self.terminals = {}
@@ -215,7 +217,7 @@ class ExecutionServices:
             ] = await self.conversation_client().attach_conversation(row["reference"])
         return self.chats[row["id"]]
 
-    async def reconnect_conversation(self, identifier):
+    async def reconnect_conversation(self, identifier, *, operation_id=None):
         """Open a saved chat. Restore only after its process owner is confirmed stopped."""
         async with self.lock:
             row = self.binding(identifier, "conversation")
@@ -238,7 +240,13 @@ class ExecutionServices:
                 raise OrchestrationError("uncertain", "The conversation owner is not confirmed stopped", uncertain=True)
             if environment:
                 self.signin_handover().check(row['provider'], environment)
-            chat = await client.resume_conversation(old, operation_id="execution-resume:" + old["session_id"])
+            resume_id = "execution-resume:" + old["session_id"]
+            options = {}
+            if row['provider'] == 'claude':
+                options['resolve_credential'] = self.resolve_claude_credential
+                if operation_id:
+                    resume_id += ":" + operation_id
+            chat = await client.resume_conversation(old, operation_id=resume_id, **options)
             row["reference"] = chat.reference
             self.save_binding(row)
             previous = self.chats.pop(identifier, None)
@@ -253,7 +261,7 @@ class ExecutionServices:
             self._delegations = Delegations(self)
         return self._delegations
 
-    async def execute(self, name, args, *, enabled_modes=None):
+    async def execute(self, name, args, *, enabled_modes=None, claude_credential_id=None):
         from .execution_tools import GROUPS, validate, DELEGATION_NAMES, WORKFLOW_NAMES
 
         specification = next(
@@ -267,7 +275,15 @@ class ExecutionServices:
         )
         if specification is None:
             raise OrchestrationError("unsupported", "Unknown execution operation")
-        validate(args, specification["inputSchema"])
+        schema = specification["inputSchema"]
+        if claude_credential_id is not None:
+            if (name != "start_conversation" or args.get("provider") != "claude"
+                    or not self.resolve_claude_credential):
+                raise OrchestrationError("unsupported", "Claude Chat requires workspace credential authorization")
+            schema = {**schema, "properties": {**schema["properties"], "provider": {"enum": ["claude"]}}}
+        validate(args, schema)
+        if claude_credential_id is not None:
+            args = {**args, "claude_credential_id": claude_credential_id}
         if name == "start_conversation" and "cwd" not in args:
             raise OrchestrationError("validation", "Resolve a project target through the orchestration backend or provide cwd")
         if name in DELEGATION_NAMES:
@@ -506,6 +522,7 @@ class ExecutionServices:
                 "task_id": args.get("task_id"),
                 "cwd": args["cwd"],
                 "project_id": args.get("project_id"),
+                **({"title": args["title"]} if "title" in args else {}),
                 "agent_reference": selected["reference"],
                 "codex_server_mode": server_mode,
             }
@@ -515,6 +532,8 @@ class ExecutionServices:
                 cwd=args["cwd"],
                 settings=args.get("settings"),
                 **({"codex_server_mode": server_mode} if server_mode == "shared" else {}),
+                **({"credential_id": args["claude_credential_id"],
+                    "resolve_credential": self.resolve_claude_credential} if args["provider"] == "claude" else {}),
                 operation_id=operation,
             )
             binding["reference"] = chat.reference

@@ -73,9 +73,9 @@ describe('onboarding coordinator', () => {
   it('rejects a provider outside the beta scope before dispatching setup work', async () => {
     const state = draft([]);
     const { revision, ...progress } = state;
-    const saved = store.saveOnboarding({ ...progress, selected: ['claude'], current: 'claude' }, revision)!;
+    const saved = store.saveOnboarding({ ...progress, selected: ['copilot'], current: 'copilot' }, revision)!;
     calls.length = 0;
-    await expect(service.complete(request, saved.revision, true)).rejects.toThrow('Codex or OpenCode');
+    await expect(service.complete(request, saved.revision, true)).rejects.toThrow('Choose a supported provider');
     expect(calls).toEqual([]);
   });
   it('does not complete when the selected provider inventory is unavailable', async () => {

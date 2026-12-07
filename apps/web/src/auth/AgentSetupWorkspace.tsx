@@ -115,6 +115,7 @@ export function AgentSetupWorkspace({ progress, provider, snapshot, catalog, ope
     if (section === 'install') return installed ? `Installed${info?.version ? ` · ${info.version}` : ''}` : pending?.kind === 'install' ? 'Installing…' : 'Not installed'
     if (section === 'sdk') return !installed ? 'After installation' : pending?.kind === 'install-sdk' ? 'Installing…' : providerChatSupportStatus(info)
     if (section === 'account' && provider === 'opencode' && draft.freeModels && connected) return 'Free models'
+    if (section === 'account' && provider === 'claude' && connected && !account.nativeSignedIn) return 'Chat API key configured'
     if (section === 'account') return !installed || !chatSupportReady ? 'After installation' : connected
       ? `${account.native ? 'Signed in' : draft.auth}${account.native || account.verification === 'unsupported' ? ' · Not verified' : ' · Verified'}${account.logins.length > 1 ? ` · ${account.logins.length} accounts` : ''}` : 'Not connected'
     const profiles = catalog.profiles.filter(row => row.provider === provider).length

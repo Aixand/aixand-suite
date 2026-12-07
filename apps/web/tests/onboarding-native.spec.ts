@@ -24,12 +24,13 @@ async function signIn(page: Page, profile: string) {
   await expect(page.getByRole('button', { name: 'Continue to projects', exact: true })).toBeEnabled()
 }
 
-test('beta onboarding offers only Codex and OpenCode', async ({ page }) => {
+test('onboarding offers Codex, OpenCode and Claude Code', async ({ page }) => {
   await openSetup(page)
   await expect(page.getByRole('checkbox', { name: 'Codex', exact: true })).toBeVisible()
   await expect(page.getByRole('checkbox', { name: 'OpenCode', exact: true })).toBeVisible()
-  await expect(page.getByRole('region', { name: 'Available agents' }).getByRole('checkbox')).toHaveCount(2)
-  for (const name of ['Claude Code', 'Antigravity', 'GitHub Copilot', 'Gemini'])
+  await expect(page.getByRole('checkbox', { name: 'Claude Code', exact: true })).toBeVisible()
+  await expect(page.getByRole('region', { name: 'Available agents' }).getByRole('checkbox')).toHaveCount(3)
+  for (const name of ['Antigravity', 'GitHub Copilot', 'Gemini'])
     await expect(page.getByRole('checkbox', { name, exact: true })).toHaveCount(0)
 })
 

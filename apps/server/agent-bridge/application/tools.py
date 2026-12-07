@@ -22,6 +22,7 @@ from orchestration_mcp.broker import Host
 from orchestration_mcp.errors import OrchestrationError
 from orchestration_mcp.execution_tools import TERMINALS, validate
 from orchestration_mcp.resources import SCHEMA, digest
+from application.chat_titles import delegated_title, display_title, title_from_message
 from application.project_tools import ProjectTools
 from orchestration_mcp.tool_groups.projects import PROJECT_NAMES
 
@@ -615,6 +616,25 @@ class SuiteTools:
             self.own(chat, result["mode"], result["execution_id"])
             if result["mode"] == "conversation":
                 self.enroll(chat, result["execution_id"], task=result)
+        if name == "send_conversation_message" and result.get("status") == "completed":
+            row = self.chats.db.execute(
+                "SELECT signature FROM suite_tool_calls WHERE chat_id=? AND id=?",
+                (chat, result["operation_id"]),
+            ).fetchone()
+            if row:
+                args = json.loads(row[0])[1]
+                child_id = args["conversation_id"]
+                async with self.chats.locks.setdefault(child_id, asyncio.Lock()):
+                    child = self.chats.db.execute(
+                        "SELECT record FROM suite_sdk_chats WHERE id=? AND id NOT IN (SELECT id FROM deleted_chats)",
+                        (child_id,),
+                    ).fetchone()
+                    if child:
+                        record = json.loads(child[0])
+                        if title_from_message(record, args["text"]):
+                            self.chats.save(record)
+                            snapshot = await self.chats.snapshot(child_id)
+                            self.chats.output(dict(type="chat-updated", chat=snapshot))
         if name == "inspect_execution_workflow":
             for step in result["workflow"]["steps"].values():
                 self.own(chat, "task", step["task_id"])
@@ -645,6 +665,7 @@ class SuiteTools:
             if binding.get("project_id") else None
         )
         now = time.time() * 1000
+        title = delegated_title(task) if task else display_title(binding.get("title"))
         child = dict(
             id=key,
             sdkExecutionId=key,
@@ -655,7 +676,8 @@ class SuiteTools:
             profile=context["profile"],
             environmentId=context["environment_id"],
             cwd=binding.get("cwd", context["cwd"]),
-            title=("Delegated task" if task else "Child conversation"),
+            title=title or "Child conversation",
+            titlePending=title is None,
             mode="work" if project else parent["mode"],
             project=project["name"] if project else parent.get("project", ""),
             projectId=project["id"] if project else parent.get("projectId"),

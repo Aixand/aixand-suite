@@ -11,7 +11,7 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 import uuid
-from unittest.mock import Mock, AsyncMock
+from unittest.mock import Mock, AsyncMock, patch
 
 from conversation_manager import (
     ConversationClient,
@@ -27,6 +27,80 @@ spec = importlib.util.spec_from_file_location(
 )
 sdk = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sdk)
+
+
+class ClaudeChatRoutes(unittest.IsolatedAsyncioTestCase):
+    async def test_managed_chat_requires_assigned_key_and_restores_same_session_after_rotation(self):
+        from agent_manager import Client
+        from application.onboarding import profile_view
+        from application.services.claude_credentials import ClaudeCredentials
+
+        temporary = self.enterContext(tempfile.TemporaryDirectory())
+        root = Path(temporary)
+        self.enterContext(patch.dict(os.environ, {"AGENTS_STATE_DIR": temporary}))
+        sdk_support = dict(compatible=True)
+        self.enterContext(patch("conversation_manager.managed_claude.claude_sdk_support", return_value=sdk_support))
+        config = root / "providers.toml"
+        config.write_text(f"[providers.claude]\nexecutable={json.dumps(sys.executable)}\n")
+        agents = {provider: Client(provider, root=root / "agents", config=config, runtime=object())
+                  for provider in ("codex", "claude")}
+        created = await agents["claude"].manage_profiles("create_profile", {"name": "work"})
+        profile = created["profile"]
+        credentials = ClaudeCredentials(agents["claude"].manager, root / "runtime")
+        self.assertFalse(profile_view({**profile, "login": {"state": "signed-in"}},
+                                      credentials=credentials, sdk=sdk_support)["readiness"]["chat"]["ready"])
+        launches = []
+
+        class FixtureClient(ConversationClient):
+            async def launch(self, prepared, *, operation_id, process=None):
+                fixture = StandaloneLauncher(self.home, service_factory="conversation_manager.fixture_sdk:factory")
+                result = await super().launch(prepared, launcher=fixture, operation_id=operation_id)
+                launches.append((fixture, result["result"]["connection_ref"]["runtime_ref"]))
+                return result
+
+        async def stop_workers():
+            for launcher, ref in launches:
+                await launcher.terminate(ref, operation_id="cleanup:" + uuid.uuid4().hex)
+
+        executions = ExecutionServices(root / "execution", config=config, manager_home=root / "agents",
+            conversation_factory=FixtureClient, resolve_claude_credential=credentials.resolve)
+        adapter = SimpleNamespace(clients=agents, cwd=temporary, claude_credentials=lambda: credentials,
+            runtime=SimpleNamespace(connection_options={"home": str(root / "runtime")}))
+        chats = sdk.SuiteChats(adapter, output=lambda _: None, state_path=root / "suite.sqlite3", executions=executions)
+        self.addAsyncCleanup(stop_workers)
+        self.addAsyncCleanup(chats.close)
+        args = dict(key="claude-create", provider="claude", profile="work", mode="chat")
+        with self.assertRaisesRegex(ConversationError, "Assign an Anthropic API key"):
+            await chats.execute("chat-create", args)
+        self.assertFalse(launches)
+        key = "fixture-only-claude-key"
+        credential = credentials.save(dict(name="work-key", apiKey=key))
+        credentials.assign(profile["profile_id"], credential["name"])
+        ready = profile_view({**profile, "login": {"state": "signed-out"}},
+                             credentials=credentials, sdk=sdk_support)["readiness"]
+        self.assertFalse(ready["terminal"]["ready"])
+        self.assertTrue(ready["chat"]["ready"])
+        chat = await chats.execute("chat-create", args)
+        original = executions.binding(chats.get(chat["id"])["sdkExecutionId"], "conversation")
+        self.assertEqual(chat["backend"], "claude-sdk")
+        self.assertNotIn(key, json.dumps(chat))
+        self.assertNotIn(key, (root / "suite.sqlite3").read_bytes().decode(errors="replace"))
+        self.assertNotIn(key, json.dumps(credentials.list()))
+        self.assertEqual((await chats.execute("chat-create", args))["id"], chat["id"])
+        self.assertEqual(len(launches), 1)
+        renamed = await agents["claude"].manage_profiles("rename_profile", {
+            "profile": "work", "newName": "renamed", "expectedRevision": profile["revision"],
+        })
+        self.assertEqual(renamed["profile"]["profile_id"], profile["profile_id"])
+        self.assertEqual(credentials.assigned(renamed["profile"]["profile_id"]), credential)
+        rotated = credentials.save(dict(name=credential["name"], apiKey="fixture-key-after-rotation",
+                                        expectedRevision=credential["revision"]))
+        self.assertEqual(rotated["id"], credential["id"])
+        await launches[0][0].terminate(launches[0][1], operation_id="stop-claude-fixture")
+        await chats.execute("chat-backend-resume", {"chatId": chat["id"], "key": "restore-claude"})
+        restored = executions.binding(original["id"], "conversation")
+        self.assertEqual(restored["reference"]["native_session_id"], original["reference"]["native_session_id"])
+        self.assertEqual(len(launches), 2)
 
 
 class ProviderHistoryProjectionTests(unittest.IsolatedAsyncioTestCase):
@@ -688,7 +762,7 @@ class BridgeCatalog(unittest.IsolatedAsyncioTestCase):
         adapter.clients, adapter.provider_errors = {'codex': object(), 'opencode': object()}, {}
         def support(provider):
             return {'supported': provider == 'codex', 'reason': None if provider == 'codex' else 'Platform is unsupported'}
-        with patch.object(bridge, 'native_startup_support', side_effect=support):
+        with patch.object(bridge, 'conversation_startup_support', side_effect=support):
             catalog = {row['provider']: row for row in adapter.backend_catalog()}
         self.assertTrue(catalog['codex']['available'])
         self.assertFalse(catalog['opencode']['available'])
@@ -732,7 +806,7 @@ class BridgeCatalog(unittest.IsolatedAsyncioTestCase):
         adapter.provider_errors, adapter.cwd = {}, "/tmp"
         catalog = await adapter.catalog()
         self.assertEqual(catalog["profiles"][0]["id"], "codex/work")
-        self.assertEqual(len(catalog["profiles"]), 1)
+        self.assertEqual([row["provider"] for row in catalog["profiles"]], ["codex", "claude"])
         self.assertEqual(catalog["profiles"][0]["environment_id"], "environment")
         self.assertIsNone(catalog["profiles"][0]["auth"])
         self.assertEqual(catalog["backends"][0]["id"], "native-codex")
@@ -746,12 +820,12 @@ class BridgeCatalog(unittest.IsolatedAsyncioTestCase):
         main_spec.loader.exec_module(bridge)
         adapter = bridge.Adapter.__new__(bridge.Adapter)
         for operation, arguments in (
-            ("profiles", {"provider": "claude"}),
+            ("profiles", {"provider": "copilot"}),
             ("claude-accounts", {}),
             ("claude-account-delete", {"key": "unchanged"}),
         ):
             with self.subTest(operation=operation):
-                with self.assertRaisesRegex(ConversationError, "Codex and OpenCode"):
+                with self.assertRaisesRegex(ConversationError, "unavailable in Aixand Suite"):
                     await adapter._execute(operation, arguments)
 
 

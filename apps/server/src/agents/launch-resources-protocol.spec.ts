@@ -9,6 +9,7 @@ describe('shared resource request transport', () => {
   it('accepts revision-guarded aggregate profile defaults and offline previews', () => {
     expect(agentsRequestSchema.safeParse({ id, op: 'profile-resources-set', args: { provider: 'codex', profile: 'work', expectedRevision: 'sha256:' + 'a'.repeat(64), resources: { skills: [{ target: skill, required: true }], mcp: [{ target: 'sonar' }] } } }).success).toBe(true);
     expect(agentsRequestSchema.safeParse({ id, op: 'launch-preview', args: { provider: 'codex', profile: 'work', resources: { inherit_profile: false } } }).success).toBe(true);
+    expect(agentsRequestSchema.safeParse({ id, op: 'launch-preview', args: { provider: 'codex', profile: null, backend: 'native-codex' } }).success).toBe(true);
   });
   it('rejects unknown request versions and nonboolean required policies', () => {
     for (const resources of [{ schema: 'agent-manager/resource-request-99' }, { skills: { add: [{ target: skill, required: 'false' }] } }, { skills: { add: [{ target: { ...skill, script: 'unexpected' } }] } }]) {

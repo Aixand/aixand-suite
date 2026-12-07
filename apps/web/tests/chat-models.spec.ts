@@ -139,9 +139,35 @@ async function chooseAgent(page: Page, name: string) {
   await page.getByRole('option', { name: new RegExp(`^${name}`) }).click()
 }
 
+test('new chats use Auto for multiple profiles without a default', async ({ page }) => {
+  const fixture = await connect(page)
+  const profile = page.getByRole('button', { name: / Profile$/ })
+  const provider = page.getByRole('button', { name: / Provider$/ })
+  await expect(profile).toHaveText('Auto')
+  await provider.click()
+  await page.getByRole('option', { name: 'OpenCode', exact: true }).click()
+  await expect(profile).toHaveText('local')
+  await provider.click()
+  await page.getByRole('option', { name: 'Codex', exact: true }).click()
+  await expect(profile).toHaveText('Auto')
+  await page.getByRole('textbox', { name: 'Instructions', exact: true }).fill('Start with Auto')
+  await page.getByRole('button', { name: 'Start agent', exact: true }).click()
+  await expect.poll(() => fixture.operations.find(message => message.op === 'chat-create')?.args).toMatchObject({ provider: 'codex', profile: null })
+})
+
+test('new chats honor the preferred profile and fall back to the only ready profile', async ({ page }) => {
+  const fixture = await connect(page, { catalog: { profiles: [
+    { id: 'codex/work', provider: 'codex', profile: 'work', auth: 'personal', active_runs: 0 },
+    { id: 'codex/review', provider: 'codex', profile: 'review', auth: 'company', active_runs: 0, preferred: true },
+  ] } })
+  await expect(page.getByRole('button', { name: 'review Profile', exact: true })).toBeVisible()
+  Object.assign(fixture.catalog.profiles[1], { preferred: false, readiness: { ready: false } })
+  fixture.refreshCatalog()
+  await expect(page.getByRole('button', { name: 'work Profile', exact: true })).toBeVisible()
+})
+
 test('profile selectors merge provider identities and distinguish a saved Auto profile', async ({ page }) => {
   const fixture = await connect(page, { duplicateProfiles: true })
-  await openChatModelSettings(page)
   await expect.poll(() => fixture.operations.some((message) => message.op === 'agent_profiles')).toBe(true)
   await page.getByRole('button', { name: / Provider$/ }).click()
   await expect(page.locator('.command-context-options').getByRole('option')).toHaveText(['Codex', 'OpenCode'])
@@ -151,7 +177,6 @@ test('profile selectors merge provider identities and distinguish a saved Auto p
   await expect(page.getByRole('option', { name: /^Auto Codex/ })).toHaveCount(1)
   await expect(page.getByRole('option', { name: /^Auto \(codex\/Auto\)/ })).toHaveCount(1)
   await page.getByRole('option', { name: /^Auto \(codex\/Auto\)/ }).click()
-  await page.getByRole('button', { name: 'Done', exact: true }).click()
   await page.getByRole('textbox', { name: 'Instructions', exact: true }).fill('Use the saved profile')
   await page.getByRole('button', { name: 'Start agent', exact: true }).click()
   await expect.poll(() => fixture.operations.find((message) => message.op === 'chat-create')?.args.profile).toBe('Auto')
@@ -865,7 +890,7 @@ test('model discovery errors can be retried and profile default omits the overri
   const picker = page.getByRole('button', { name: / Model$/ })
   await picker.click()
   await expect(page.getByRole('status').filter({ hasText: 'Couldn’t load models: Model discovery unavailable' })).toBeVisible()
-  const requests = fixture.operations.filter(message => message.op === 'backend-discovery-get')
+  const requests = fixture.operations.filter(message => message.op === 'backend-discovery-get' && message.args.profile === 'work')
   expect(requests.length).toBeGreaterThan(0)
   for (const request of requests) expect(request.args).toEqual({ provider: 'codex', profile: 'work', backend: 'native-codex',
     draftId: expect.any(String) })

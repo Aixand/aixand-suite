@@ -74,7 +74,8 @@ export function AgentAccounts({ progress, provider, catalog, operations, choice,
             <span className="setup-account-symbol" data-unverified={unverified}><Icon name={unverified ? 'user-round' : 'circle-check'} /></span>
             <div>
               <p className="setup-account-name">{native ? observed?.label ?? draft.nativeProfile : draft.auth}</p>
-              <p role="status">{provider === 'opencode' && draft.freeModels ? 'Use free models without signing in.' : observed?.statusLabel ?? (unverified ? 'Credentials configured · access not checked' : 'Account access verified.')}</p>
+              <p role="status">{provider === 'claude' && !account.nativeSignedIn ? 'Chat API key configured.'
+                : provider === 'opencode' && draft.freeModels ? 'Use free models without signing in.' : observed?.statusLabel ?? (unverified ? 'Credentials configured · access not checked' : 'Account access verified.')}</p>
               {!native && <Button variant="ghost" disabled={disabled} onPress={() => {
                 setSavedChoice({ provider, auth: draft.auth }); setEditingProvider(provider)
               }}>Use another account</Button>}

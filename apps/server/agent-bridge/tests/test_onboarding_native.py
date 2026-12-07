@@ -36,7 +36,7 @@ class NativeOnboardingTests(unittest.IsolatedAsyncioTestCase):
                  ' marker = Path(os.environ["CODEX_HOME"]) / "fixture-login"\n'
                  ' print("Signed in" if marker.exists() else "Not logged in")\n'
                  ' sys.exit(0 if marker.exists() else 1)\n'
-                 'elif sys.argv[1:] == ["login"]:\n'
+                 'elif sys.argv[1:] in (["login"], ["login", "--device-auth"]):\n'
                  ' (Path(os.environ["CODEX_HOME"]) / "fixture-login").write_text("fixture")\n'
                  if provider == 'codex' else 'print("2.2.5")\n'))
             executable.chmod(0o700)
@@ -47,6 +47,7 @@ class NativeOnboardingTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_profile_creation_retries_keep_the_same_native_environment(self):
         client = self.clients['codex']
+        initial_ids = {row['profile_id'] for row in await client.profiles()}
         request = {'profile': 'work', 'key': str(uuid.uuid4())}
         first = await onboarding.create_profile(client, request)
         repeated = await onboarding.create_profile(client, request)
@@ -54,11 +55,12 @@ class NativeOnboardingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first['profile']['identity'], first['profile']['profile_id'])
         self.assertTrue(first['profile']['environment_id'])
         self.assertIsNone(first['profile']['auth'])
-        self.assertEqual(len(await client.profiles()), 1)
+        expected_ids = initial_ids | {first['profile']['profile_id']}
+        self.assertEqual({row['profile_id'] for row in await client.profiles()}, expected_ids)
 
         with self.assertRaises(Error):
             await onboarding.create_profile(client, {**request, 'profile': 'different'})
-        self.assertEqual(len(await client.profiles()), 1)
+        self.assertEqual({row['profile_id'] for row in await client.profiles()}, expected_ids)
 
     async def test_suite_bridge_routes_create_inspect_and_check_through_public_sdks(self):
         import os
@@ -69,6 +71,7 @@ class NativeOnboardingTests(unittest.IsolatedAsyncioTestCase):
         bridge = importlib.util.module_from_spec(main_spec)
         main_spec.loader.exec_module(bridge)
         adapter = bridge.Adapter.__new__(bridge.Adapter)
+        initial_ids = {row['profile_id'] for row in await self.clients['codex'].profiles()}
         adapter.clients, adapter.operations, adapter.cwd = self.clients, None, str(self.root)
         adapter.runtime = SimpleNamespace(connection_options={'home': str(self.root / 'runtime')})
         arguments = {'provider': 'codex', 'profile': 'work', 'key': str(uuid.uuid4())}
@@ -84,9 +87,10 @@ class NativeOnboardingTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(checked['profile']['readiness']['ready'])
             ready = await adapter._execute('agent-profile-readiness', {'provider': 'codex', 'profile': 'work'})
             self.assertFalse(ready['ready'])
-        self.assertEqual(len(await self.clients['codex'].profiles()), 1)
+        self.assertEqual({row['profile_id'] for row in await self.clients['codex'].profiles()},
+                         initial_ids | {first['profile']['profile_id']})
 
-    async def test_native_signin_and_readiness_for_both_beta_providers(self):
+    async def test_native_signin_and_readiness_for_codex_and_opencode(self):
         for provider, client in self.clients.items():
             with self.subTest(provider=provider):
                 await onboarding.create_profile(client, {'profile': 'work', 'key': str(uuid.uuid4())})
@@ -98,21 +102,45 @@ class NativeOnboardingTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(ready['ready'], ready)
                 self.assertEqual(ready['verification'], 'verified' if provider == 'codex' else 'unsupported')
         inventory = onboarding.inventory_view(await self.clients['codex'].providers())
-        self.assertEqual([row['provider'] for row in inventory['providers']], ['codex', 'opencode'])
+        self.assertEqual([row['provider'] for row in inventory['providers']], ['codex', 'opencode', 'claude'])
         self.assertTrue(inventory['configured'])
         self.assertTrue(inventory['inventoryComplete'])
         self.assertTrue(all(row['capability']['authMode'] == 'native' for row in inventory['providers']))
+
+    async def test_claude_native_login_leaves_chat_waiting_for_its_key(self):
+        executable = self.root / 'claude'
+        executable.write_text('#!' + sys.executable + '\n' +
+            'import json, os, sys\nfrom pathlib import Path\n'
+            'if sys.argv[1:] == ["--version"]:\n'
+            ' print("2.1.316 (Claude Code)")\n'
+            'else:\n'
+            ' marker = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "fixture-login"\n'
+            ' if sys.argv[1:] == ["auth", "status"]: print(json.dumps({"loggedIn": marker.exists()}))\n'
+            ' if sys.argv[1:] == ["auth", "login"]: marker.write_text("fixture")\n')
+        executable.chmod(0o700)
+        with self.config.open('a') as stream:
+            stream.write(f'\n[providers.claude]\nexecutable={json.dumps(str(executable))}\n')
+        client = Client('claude', config=self.config, root=self.root / 'agents', runtime=object())
+        await onboarding.create_profile(client, {'profile': 'work', 'key': str(uuid.uuid4())})
+        captured = await client.prepare_provider_operation({'kind': 'profile-login', 'profile': 'work'})
+        await client.perform_provider_operation(captured)
+        with patch.object(onboarding, 'claude_sdk_support', return_value={'compatible': True}):
+            ready = await onboarding.readiness(client, 'work')
+        self.assertTrue(ready['terminal']['ready'])
+        self.assertFalse(ready['chat']['ready'])
+        self.assertEqual(ready['chat']['code'], 'credential_required')
 
     async def test_device_code_login_and_method_validation(self):
         from unittest.mock import patch
         client = self.clients['codex']
         await onboarding.create_profile(client, {'profile': 'device', 'key': str(uuid.uuid4())})
         captured = await client.prepare_provider_operation({'kind': 'profile-login', 'profile': 'device', 'method': 'device'})
-        with patch('agent_manager.manager.Manager._invoke_native', return_value=0) as invoke:
+        invoke_native = client.manager._invoke_native
+        with patch('agent_manager.manager.Manager._invoke_native', side_effect=invoke_native) as invoke:
             await client.perform_provider_operation(captured)
         self.assertEqual(invoke.call_args.args[1], ['login', '--device-auth'])
         browser = await client.prepare_provider_operation({'kind': 'profile-login', 'profile': 'device', 'method': 'browser'})
-        with patch('agent_manager.manager.Manager._invoke_native', return_value=0) as invoke:
+        with patch('agent_manager.manager.Manager._invoke_native', side_effect=invoke_native) as invoke:
             await client.perform_provider_operation(browser)
         self.assertEqual(invoke.call_args.args[1], ['login'])
         with self.assertRaisesRegex(Error, 'Unsupported sign-in method'):
@@ -124,12 +152,14 @@ class NativeOnboardingTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_opencode_free_models_keep_a_native_profile_without_login(self):
         client = self.clients['opencode']
+        initial_ids = {row['profile_id'] for row in await client.profiles()}
         result = await onboarding.create_profile(client, {'profile': 'free', 'key': str(uuid.uuid4())})
         self.assertTrue(result['profile']['readiness']['ready'])
         ready = await onboarding.readiness(client, 'free')
         self.assertTrue(ready['ready'])
         self.assertNotEqual((ready['login'] or {}).get('state'), 'signed-in')
-        self.assertEqual(len(await client.profiles()), 1)
+        self.assertEqual({row['profile_id'] for row in await client.profiles()},
+                         initial_ids | {result['profile']['profile_id']})
         self.assertFalse(onboarding.profile_view(result['profile'], installed=False)['readiness']['ready'])
 
     def test_signed_out_observation_cannot_be_overridden_by_prior_completion(self):
@@ -163,14 +193,16 @@ class NativeOnboardingTests(unittest.IsolatedAsyncioTestCase):
             snapshot = await onboarding.inventory(client, self.clients)
             codex = next(row for row in snapshot['providers'] if row['provider'] == 'codex')
             self.assertTrue(codex['configured'])
-            self.assertTrue(codex['profiles'][0]['readiness']['ready'])
-            self.assertEqual(codex['profiles'][0]['login']['state'], 'signed-in')
+            work = next(row for row in codex['profiles'] if row['profile'] == 'work')
+            self.assertTrue(work['readiness']['ready'])
+            self.assertEqual(work['login']['state'], 'signed-in')
             marker.unlink()
             snapshot = await onboarding.inventory(client, self.clients)
             codex = next(row for row in snapshot['providers'] if row['provider'] == 'codex')
             self.assertTrue(codex['configured'])
-            self.assertFalse(codex['profiles'][0]['readiness']['ready'])
-            self.assertEqual(codex['profiles'][0]['readiness']['reason'], 'Sign in to this native profile.')
+            work = next(row for row in codex['profiles'] if row['profile'] == 'work')
+            self.assertFalse(work['readiness']['ready'])
+            self.assertEqual(work['readiness']['reason'], 'Sign in to this native profile.')
 
     async def test_profile_open_refreshes_stale_status_but_reuses_recent_checks(self):
         client = self.clients['codex']
@@ -190,8 +222,9 @@ class NativeOnboardingTests(unittest.IsolatedAsyncioTestCase):
             snapshot = await onboarding.inventory(client, self.clients)
         codex = next(row for row in snapshot['providers'] if row['provider'] == 'codex')
         self.assertTrue(codex['configured'])
-        self.assertFalse(codex['profiles'][0]['readiness']['ready'])
-        self.assertEqual(codex['profiles'][0]['readiness']['reason'], 'Sign-in status needs checking.')
+        work = next(row for row in codex['profiles'] if row['profile'] == 'work')
+        self.assertFalse(work['readiness']['ready'])
+        self.assertEqual(work['readiness']['reason'], 'Sign-in status needs checking.')
 
     async def test_completion_rechecks_codex_while_a_native_session_is_active(self):
         client = self.clients['codex']
@@ -203,13 +236,14 @@ class NativeOnboardingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ready['login']['state'], 'signed-in')
 
     async def test_saved_login_assignment_is_rejected_before_creating_any_profile(self):
+        initial_ids = {row['profile_id'] for row in await self.clients['codex'].profiles()}
         with self.assertRaisesRegex(Error, 'Native profiles'):
             await onboarding.create_profile(self.clients['codex'], {'profile': 'work', 'auth': 'personal'})
-        self.assertEqual(await self.clients['codex'].profiles(), [])
+        self.assertEqual({row['profile_id'] for row in await self.clients['codex'].profiles()}, initial_ids)
 
     def test_unsupported_provider_cannot_mark_onboarding_configured(self):
         result = onboarding.inventory_view({'providers': [
-            {'provider': 'claude', 'configured': True, 'profiles': [{'login': {'state': 'signed-in'}}]}
+            {'provider': 'copilot', 'configured': True, 'profiles': [{'login': {'state': 'signed-in'}}]}
         ], 'configured': True, 'inventoryComplete': True})
         self.assertEqual(result['providers'], [])
         self.assertFalse(result['configured'])

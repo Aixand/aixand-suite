@@ -52,7 +52,7 @@ export function ResourceReportView({ report }: { report?: ResourceReport | null 
 }
 
 type ResourcePickerProps = {
-  agents: AgentsModel; provider: Provider; profile: string; cwd?: string; backend?: string; mode?: 'backend' | 'terminal'; value: ResourceRequest; onChange: (value: ResourceRequest) => void; disabled?: boolean; editingDefaults?: boolean; onValidationChange?: (valid: boolean) => void; applicationPreset?: 'controller' | 'basic'
+  agents: AgentsModel; provider: Provider; profile: string | null; cwd?: string; backend?: string; mode?: 'backend' | 'terminal'; value: ResourceRequest; onChange: (value: ResourceRequest) => void; disabled?: boolean; editingDefaults?: boolean; onValidationChange?: (valid: boolean) => void; applicationPreset?: 'controller' | 'basic'
 }
 
 export function useResourcePicker({ agents, provider, profile, cwd, backend, mode = 'backend', value, editingDefaults = false, onValidationChange, applicationPreset, enabled = true }: Omit<ResourcePickerProps, 'onChange'> & { enabled?: boolean }) {
@@ -85,7 +85,7 @@ export function useResourcePicker({ agents, provider, profile, cwd, backend, mod
       if (active) setProfileDefaultsSupported(supported)
       if (active) setInstructionDefaultsSupported(catalog.instructionDefaultsSupported === true && mode !== 'terminal')
       if (editingDefaults && !supported) throw new Error('Profiles do not own resource bindings. Select resources when starting a conversation.')
-      const bindings = supported ? await api.current.request<Defaults>('profile-resources-get', { provider, profile }) :
+      const bindings = supported && profile !== null ? await api.current.request<Defaults>('profile-resources-get', { provider, profile }) :
         { revision: 'unbound', instructions: null, skills: [], mcp: [] }
       validDefaults(bindings)
       if (!catalog.choices || !['instructions', 'skills', 'mcp'].every(kind => Array.isArray(catalog.choices[kind as keyof typeof choices]))) throw new Error('Resource catalog is unavailable.')

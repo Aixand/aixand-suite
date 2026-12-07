@@ -7,9 +7,18 @@ import asyncio
 import time
 
 from agent_manager import Error
+import conversation_manager
 
-SUPPORTED_PROVIDERS = ("codex", "opencode")
+SUPPORTED_PROVIDERS = ("codex", "opencode", "claude")
 LOGIN_STATUS_MAX_AGE = 60
+
+
+def claude_sdk_support():
+    check = getattr(conversation_manager, "claude_sdk_support", None)
+    if check is None:
+        return dict(compatible=False, installedVersion=None, recommendedVersion=None,
+                    reason="Update Conversation Manager on the workspace host to use Claude Chat.")
+    return check()
 
 
 async def refresh_login(client, profile):
@@ -18,7 +27,7 @@ async def refresh_login(client, profile):
     login = profile.get("login") or {}
     checked = login.get("checked_at")
     fresh = isinstance(checked, (int, float)) and 0 <= time.time() - checked < LOGIN_STATUS_MAX_AGE
-    if profile.get("provider") == "codex" and not fresh:
+    if profile.get("provider") in ("codex", "claude") and not fresh:
         try:
             profile["login"] = await asyncio.wait_for(client.login_status(profile["profile"]), timeout=22)
         except (Error, OSError, asyncio.TimeoutError):
@@ -27,15 +36,15 @@ async def refresh_login(client, profile):
     return profile
 
 
-async def inventory(client, clients):
+async def inventory(client, clients, credentials=None):
     snapshot = deepcopy(await client.providers())
     for row in snapshot["providers"]:
         provider = row["provider"]
-        if provider == "codex" and provider in clients and row.get("terminalUsable", row.get("usable", False)):
+        if provider in ("codex", "claude") and provider in clients and row.get("terminalUsable", row.get("usable", False)):
             row["profiles"] = list(await asyncio.gather(*(
                 refresh_login(clients[provider], profile) for profile in row.get("profiles", [])
             )))
-    return inventory_view(snapshot)
+    return inventory_view(snapshot, credentials)
 
 
 def login_ready(login):
@@ -45,23 +54,46 @@ def login_ready(login):
     )
 
 
-def profile_view(profile, installed=True):
+def profile_view(profile, installed=True, credentials=None, sdk=None):
     profile = deepcopy(profile)
     login = profile.get("login") or {}
     ready = installed and (profile.get("provider") == "opencode" or login_ready(login))
     verification = "verified" if login.get("state") == "signed-in" else "unsupported"
     profile.update(identity=profile.get("profile_id"), auth=None, authMode="native")
-    profile["readiness"] = {
-        **profile.get("readiness", {}), "ready": ready,
+    terminal = {
+        "ready": ready,
         "reason": None if ready else ("Sign in to this native profile." if login.get("state") == "signed-out"
                                      else "Sign-in status needs checking.") if installed else "Install the provider CLI first.",
         "verification": verification if ready else "unchecked",
-        "terminal": {"ready": ready, "verification": verification if ready else "unchecked"},
     }
+    profile["readiness"] = {**profile.get("readiness", {}), **terminal, "terminal": terminal}
+    if profile.get("provider") == "claude":
+        terminal.update(available=installed, signInRequired=installed and not ready)
+        credential = None
+        storage_error = None
+        if credentials and profile.get("profile_id"):
+            try:
+                credential = credentials.assigned(profile["profile_id"])
+            except conversation_manager.ConversationError as error:
+                storage_error = error.message
+        sdk = sdk or claude_sdk_support()
+        profile.update(sdk_credential=credential, sdk_authentication="api-key")
+        chat = dict(ready=False, verification="unchecked")
+        if not installed:
+            chat.update(code="cli_required", reason="Install a compatible Claude Code CLI on the workspace host.")
+        elif not sdk["compatible"]:
+            chat.update(code="sdk_required", reason=sdk["reason"])
+        elif storage_error:
+            chat.update(code="credential_required", reason=storage_error)
+        elif not credential:
+            chat.update(code="credential_required", reason="Assign an Anthropic API key to this profile to use Chat.")
+        else:
+            chat.update(ready=True, verification="configured")
+        profile["readiness"].update(chat=chat, backends={"claude-sdk": chat})
     return profile
 
 
-def inventory_view(snapshot):
+def inventory_view(snapshot, credentials=None):
     snapshot = deepcopy(snapshot)
     providers = [row for row in snapshot["providers"] if row["provider"] in SUPPORTED_PROVIDERS]
     for row in providers:
@@ -72,30 +104,44 @@ def inventory_view(snapshot):
         row["authentication"] = {**row.get("authentication", {}), "authMode": "native", "savedAuth": False}
         installed = bool(row.get("terminalUsable", row.get("usable", False)))
         row["capability"]["installed"] = installed
-        row["profiles"] = [profile_view(profile, installed) for profile in row.get("profiles", [])]
+        sdk = None
+        if row["provider"] == "claude":
+            sdk = claude_sdk_support()
+            row["sdkInstallations"] = [dict(backend="claude-sdk", label="Claude Agent SDK",
+                package="claude-agent-sdk", version=sdk["installedVersion"], requiredVersion=sdk["recommendedVersion"],
+                required=False, installer=None, available=sdk["compatible"], error=sdk["reason"])]
+        row["profiles"] = [profile_view(profile, installed, credentials, sdk) for profile in row.get("profiles", [])]
         row["configured"] = installed and bool(row["profiles"])
     snapshot.update(providers=providers, configured=any(row["configured"] for row in providers),
                     inventoryComplete=len(providers) == len(SUPPORTED_PROVIDERS) and all(row.get("available") for row in providers))
     return snapshot
 
 
-async def get_profile(client, name):
-    return profile_view(await refresh_login(client, await client.get_profile(name)))
+async def get_profile(client, name, credentials=None):
+    profile = await refresh_login(client, await client.get_profile(name))
+    installed = True
+    if profile.get("provider") == "claude":
+        doctor = await client.readiness(name)
+        installed = cli_ready(doctor)
+    return profile_view(profile, installed, credentials)
 
 
-async def readiness(client, name):
+def cli_ready(doctor):
+    setup = doctor.get("setup") or {}
+    installation = doctor.get("installation") or {}
+    return bool(setup.get("enabled") and setup.get("executable") and not installation.get("error")
+                and (installation.get("compatibility") or {}).get("compatible", True))
+
+
+async def readiness(client, name, credentials=None):
     # Codex needs sign-in. OpenCode can use free models without sign-in.
     profile = await client.get_profile(name)
-    if profile.get("provider") == "codex":
-        # Codex has a qualified bounded native status probe. Recheck at explicit
+    if profile.get("provider") in ("codex", "claude"):
+        # These providers have bounded native status probes. Recheck at explicit
         # acceptance rather than treating a cached login as current evidence.
         await client.login_status(name)
     doctor = await client.readiness(name)
-    setup = doctor.get("setup") or {}
-    installation = doctor.get("installation") or {}
-    installed = bool(setup.get("enabled") and setup.get("executable") and not installation.get("error")
-                     and (installation.get("compatibility") or {}).get("compatible", True))
-    result = profile_view({**profile, "login": doctor.get("login") or profile.get("login")}, installed)
+    result = profile_view({**profile, "login": doctor.get("login") or profile.get("login")}, cli_ready(doctor), credentials)
     return {**result["readiness"], "environment_id": profile["environment_id"],
             "profile_id": profile["profile_id"], "login": doctor.get("login")}
 

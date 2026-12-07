@@ -1,7 +1,8 @@
 import { onboardingProviderSupported, type OnboardingProgress } from '../auth/onboarding.js';
 
 export type Project = { id: string; name: string; path: string };
-type Profile = { profile: string; identity: string; auth: string | null; readiness?: { ready: boolean } };
+type Readiness = { ready: boolean; chat?: { ready: boolean }; reason?: string };
+type Profile = { profile: string; identity: string; auth: string | null; readiness?: Readiness };
 export type ProviderInventory = {
   schema: string; configured: boolean; inventoryComplete: boolean;
   providers: { provider: string; available: boolean; profiles: Profile[]; authentication?: { authMode: string };
@@ -11,6 +12,8 @@ export type ProviderInventory = {
 export type Operations = { operations: { provider: string; status: string }[] };
 export const chatSupportInstalled = (provider?: ProviderInventory['providers'][number]) =>
   (provider?.chatCompatibility?.compatible ?? true) && (provider?.sdkInstallations ?? []).every(sdk => sdk.required === false || sdk.available) && (provider?.terminalCommand?.ready ?? true);
+export const profileSetupReady = (provider: string, readiness?: Readiness) =>
+  Boolean(readiness?.ready || provider === 'claude' && readiness?.chat?.ready);
 
 /** Reconcile observations only: never install, sign in, create a profile or register a folder. */
 export function reconcileProgress(progress: OnboardingProgress, inventory: ProviderInventory,
@@ -34,15 +37,15 @@ export function reconcileProgress(progress: OnboardingProgress, inventory: Provi
     if (progress.selected.length && !next.selected.length) next.step = 'providers';
   }
   const busy = new Set(jobs.operations.filter(job => ['queued', 'starting', 'running', 'uncertain'].includes(job.status)).map(job => job.provider));
-  const preferred = (profiles: Profile[]) => profiles.find(row => row.profile !== 'default' && row.readiness?.ready)
-    ?? profiles.find(row => row.readiness?.ready);
+  const preferred = (provider: string, profiles: Profile[]) => profiles.find(row => row.profile !== 'default' && profileSetupReady(provider, row.readiness))
+    ?? profiles.find(row => profileSetupReady(provider, row.readiness));
   const untouched = (draft: OnboardingProgress['drafts'][string] | undefined) => !draft ||
     !draft.profileEdited && !draft.profileIdentity && !draft.profileRequestId && !draft.auth && !draft.nativeProfile
     && !draft.operationId && !draft.done && !draft.deferred && !draft.extra && draft.profileName === 'work' && draft.loginName === 'personal';
   // An untouched wizard can adopt the existing workspace. Explicit selections,
   // including deferred providers and a different draft profile name, remain intact.
   if (!next.selectionInitialized && !next.selected.length) {
-    next.selected = inventory.providers.filter(row => row.available && chatSupportInstalled(row) && !busy.has(row.provider) && preferred(row.profiles)).map(row => row.provider).slice(0, 128);
+    next.selected = inventory.providers.filter(row => row.available && chatSupportInstalled(row) && !busy.has(row.provider) && preferred(row.provider, row.profiles)).map(row => row.provider).slice(0, 128);
     if (next.selected.length) next.selectionInitialized = true;
   }
   for (const provider of next.selected) {
@@ -50,11 +53,11 @@ export function reconcileProgress(progress: OnboardingProgress, inventory: Provi
     if (draft?.deferred) continue;
     const info = inventory.providers.find(row => row.provider === provider);
     const profile = draft?.profileIdentity ? info?.profiles.find(row => row.identity === draft.profileIdentity)
-      : untouched(draft) ? preferred(info?.profiles ?? []) : info?.profiles.find(row => row.profile === draft?.profileName);
+      : untouched(draft) ? preferred(provider, info?.profiles ?? []) : info?.profiles.find(row => row.profile === draft?.profileName);
     const native = info?.authentication?.authMode === 'native';
     if (native && draft) draft.auth = '';
-    const ready = info?.available && chatSupportInstalled(info) && !busy.has(provider) && profile?.readiness?.ready
-      && (native || !draft?.auth || draft.auth === profile.auth);
+    const ready = info?.available && chatSupportInstalled(info) && !busy.has(provider) && profileSetupReady(provider, profile?.readiness)
+      && (native || !draft?.auth || draft.auth === profile?.auth);
     if (!ready || !profile) {
       if (draft) draft.done = false;
       continue;

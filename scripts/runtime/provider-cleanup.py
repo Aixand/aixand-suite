@@ -336,7 +336,7 @@ def process_targets(values, selected):
         root = base / 'agents'
         if root.exists():
             add('provider-accounts', [path for path in root.iterdir() if path.name != 'provider-sdks'])
-        add('provider-accounts', [base / 'config/providers.toml',
+        add('provider-accounts', [base / 'config/providers.toml', base / 'chats/claude-credentials',
             *[base / kind / 'opencode' for kind in ('data', 'config', 'state', 'cache')]])
     return targets
 
@@ -481,7 +481,8 @@ def apply(values, selected):
                 for path in manager_home.iterdir():
                     if path.name != 'provider-sdks':
                         erase(path, base)
-            for path in [base / 'config/providers.toml', *[base / kind / 'opencode' for kind in ('data', 'config', 'state', 'cache')]]:
+            for path in [base / 'config/providers.toml', base / 'chats/claude-credentials',
+                         *[base / kind / 'opencode' for kind in ('data', 'config', 'state', 'cache')]]:
                 erase(path, base)
             completed.append('provider-accounts')
         return dict(completed=completed, failed=None)

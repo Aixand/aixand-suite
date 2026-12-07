@@ -195,6 +195,7 @@ class Delegations:
             "cwd": str(cwd.resolve()),
             "status": "creating",
             "instruction": args["instruction"],
+            **({"title": args["title"]} if "title" in args else {}),
             "execution_id": None,
             "turn_id": None,
             "result": None,

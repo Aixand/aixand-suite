@@ -19,6 +19,23 @@ After installation, choose **Sign in to a provider**, then create the profile an
 complete native sign-in. Alternatively, choose **Continue without signing in**
 for available free models, then **Create profile without signing in**.
 
+## Claude Code
+
+Install the official Claude Code CLI on the workspace host. Choose **Create
+profile and sign in** to configure Terminal access through Claude Code’s own
+sign-in flow. To use Chat with an Anthropic API key, choose **Create profile for
+Chat**, then add and assign the key to that profile. You can configure both
+methods on the same profile under **Agents → Profiles**.
+
+| In Suite | Authentication | Usage charged to |
+| --- | --- | --- |
+| Terminal | Native Claude Code sign-in | The account used by the CLI |
+| Chat with Claude Agent | Anthropic API key assigned to the profile | The Anthropic API account associated with the key |
+
+Chat also requires the compatible Claude Agent SDK on the workspace host.
+An assigned key shows that Chat is configured. The first request verifies
+model access and billing.
+
 ## Confirm the profile
 
 Review the selected profile and choose **Use this profile**. Repeat for any other
@@ -36,7 +53,7 @@ Next: [Add projects](projects.md).
 
 Create reusable instructions in **Prompts**, then choose a saved prompt under
 **Settings → Agent behavior → Global instructions**. These defaults apply to new
-Codex and OpenCode chats using the same Suite state store.
+Codex, OpenCode, and Claude chats using the same Suite state store.
 
 In a profile's settings, **Profile instructions** can inherit global instructions,
 append a prompt, replace global instructions, or turn these defaults off. Assignments

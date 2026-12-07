@@ -22,6 +22,8 @@ export function SdkCredentials({ agents, profile, disabled, onSelectionChange, c
   const [notice, setNotice] = useState('')
   const [discovering, setDiscovering] = useState(false)
   const [adding, setAdding] = useState(false)
+  const managedClaude = profile.provider === 'claude' && (profile.authMode === 'native'
+    || agents.catalog?.capabilities.some(row => row.provider === 'claude' && row.authMode === 'native'))
   const dirty = selected !== (profile.sdk_credential?.name ?? '')
   useEffect(() => { onDirtyChange?.(dirty || !!name || !!apiKey); return () => onDirtyChange?.(false) }, [dirty, name, apiKey, onDirtyChange])
   useEffect(() => { onBusyChange?.(busy); return () => onBusyChange?.(false) }, [busy, onBusyChange])
@@ -88,9 +90,9 @@ export function SdkCredentials({ agents, profile, disabled, onSelectionChange, c
           <Button type="submit" disabled={disabled || busy || !name.trim() || !apiKey.trim()} loading={busy}>Save and assign API key</Button></div>
       </form>
     </Dialog>
-      <DropdownMenu label="Chat credential actions" trigger={<Button variant="ghost" size="sm" iconOnly disabled={disabled || busy} aria-label="Chat credential actions"><Icon name="ellipsis" /></Button>}
+      {!managedClaude && <DropdownMenu label="Chat credential actions" trigger={<Button variant="ghost" size="sm" iconOnly disabled={disabled || busy} aria-label="Chat credential actions"><Icon name="ellipsis" /></Button>}
         items={[{ id: 'discovery', label: 'Refresh discovery', disabled: discovery.loading }]}
-        onAction={() => { setDiscovering(true); discovery.refresh() }} />
+        onAction={() => { setDiscovering(true); discovery.refresh() }} />}
     </div>
     {dirty && <div className="agent-setting-actions"><Button variant="ghost" size="sm" disabled={busy} onPress={() => setSelected(profile.sdk_credential?.name ?? '')}>Cancel</Button>
       <Button size="sm" aria-label={profile.provider === 'claude' ? 'Save chat authentication' : 'Save assignment'} disabled={disabled || busy} loading={busy}
@@ -131,8 +133,8 @@ export function SdkCredentials({ agents, profile, disabled, onSelectionChange, c
     </>
     {notice && <p role="status">{notice}</p>}
     {error && <p role="alert" className="agents-error">{error}</p>}
-    <Button type="button" variant="secondary" disabled={disabled || busy || discovery.loading}
-      onPress={() => { setDiscovering(true); discovery.refresh() }}>Refresh discovery</Button>
+    {!managedClaude && <Button type="button" variant="secondary" disabled={disabled || busy || discovery.loading}
+      onPress={() => { setDiscovering(true); discovery.refresh() }}>Refresh discovery</Button>}
     {discovering && <p role="status">{discovery.error || (discovery.loading ? 'Discovering available models and settings…' :
       discovery.snapshot?.discoveredAt ? `Discovered at ${new Date(discovery.snapshot.discoveredAt).toLocaleTimeString()}` : 'Discovery has not completed.')}</p>}
   </section>

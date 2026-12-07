@@ -20,6 +20,18 @@ type ChatProfile = {
   ready?: boolean
   reason?: string | null
 }
+
+export function defaultChatProfile(profiles: ChatProfile[], provider?: string) {
+  const candidates = provider ? profiles.filter(profile => profile.provider === provider) : profiles
+  const preferred = candidates.find(profile => profile.preferred)
+  if (preferred) return preferred
+
+  const ready = candidates.filter(profile => !profile.automatic && profile.ready !== false)
+  const fallback = ready[0] ?? candidates[0]
+  const automatic = candidates.find(profile => profile.automatic && profile.provider === fallback?.provider)
+  if (automatic && ready.filter(profile => profile.provider === automatic.provider).length > 1) return automatic
+  return fallback
+}
 export type Task = {
   id: string
   prompt: string

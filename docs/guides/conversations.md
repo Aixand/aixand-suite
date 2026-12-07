@@ -20,6 +20,19 @@ configured provider and a project on the workspace host.
 Available settings depend on the provider/backend. Prompt wording does not change
 permissions. Select [instructions and tools](resources.md) before sending if needed.
 
+### Claude Agent
+
+Select **Claude Agent** and a profile with an Anthropic API key assigned under
+**Agents → Profiles → Chat API key**. Claude Agent requests approval for tool
+calls covered by the SDK approval callback. Claude Code’s native sign-in is
+available through **Open terminal**.
+
+If Anthropic rejects a key, update the saved credential under its existing
+name. A new Chat or a restored Chat with a stopped worker loads the updated key.
+An already running worker retains the key it started with. Suite can restore
+the same saved session when its original credential is available and its
+previous worker is confirmed stopped.
+
 ![Workspace preview showing conversation permissions](../assets/screenshots/workspace/permissions.png)
 
 ![Workspace preview showing a new conversation draft](../assets/screenshots/workspace/new-conversation.png)

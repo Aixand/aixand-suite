@@ -54,6 +54,7 @@ function AccountSettings({ agents, profile, navigate, onDraftChange }: SettingsP
 }) {
   const capability = agents.catalog?.capabilities.find(row => row.provider === profile.provider)
   const native = capability?.authMode === 'native' || profile.authMode === 'native'
+  const legacyClaude = profile.provider === 'claude' && !native
   const accounts = agents.catalog?.auths.filter(row => row.provider === profile.provider) ?? []
   const [auth, setAuth] = useState(profile.auth ?? '')
   const [claudeDirty, setClaudeDirty] = useState(false)
@@ -70,7 +71,7 @@ function AccountSettings({ agents, profile, navigate, onDraftChange }: SettingsP
   const pending = !!job && isPendingOperation(job)
   const disabled = busy || agents.status !== 'connected' || pending
   const current = accounts.find(row => row.auth === auth)
-  const dirty = profile.provider === 'claude' ? claudeDirty : !native && auth !== (profile.auth ?? '')
+  const dirty = legacyClaude ? claudeDirty : !native && auth !== (profile.auth ?? '')
   useEffect(() => { onDraftChange({ dirty: dirty || sdkDirty, busy: busy || claudeBusy || sdkBusy }); return () => onDraftChange({ dirty: false, busy: false }) }, [dirty, sdkDirty, busy, claudeBusy, sdkBusy, onDraftChange])
   useEffect(() => { setAuth(profile.auth ?? '') }, [profile.auth])
   async function run(kind?: AgentJob['kind']) {
@@ -92,7 +93,7 @@ function AccountSettings({ agents, profile, navigate, onDraftChange }: SettingsP
   const status = accountStatus(current)
   return <section className="agent-settings-group agent-account-settings" aria-label="Account">
     <h3 className="agent-settings-heading">Account & access</h3>
-    {profile.provider === 'claude' ? <div className="agent-setting-row"><h3>Account</h3><div className="agent-setting-content">
+    {legacyClaude ? <div className="agent-setting-row"><h3>Account</h3><div className="agent-setting-content">
       <ClaudeAccounts agents={agents} profile={profile} disabled={disabled} navigate={navigate} compact onDirtyChange={setClaudeDirty} onBusyChange={setClaudeBusy} />
     </div></div> : native ? <div className="agent-setting-row"><h3>Account</h3><div className="agent-setting-content">
       <div className="agent-setting-controls"><span>Provider-managed login</span>

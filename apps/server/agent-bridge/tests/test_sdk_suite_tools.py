@@ -140,7 +140,8 @@ class SuiteToolTests(unittest.IsolatedAsyncioTestCase):
         listing = await self.call(process, "list_projects", {})
         self.assertIn(project["id"], [row["id"] for row in listing["projects"]])
         launch = {"provider": "codex", "environment_id": "fixture-env",
-                  "project_id": project["id"], "operation_id": "project-conversation"}
+                  "project_id": project["id"], "operation_id": "project-conversation",
+                  "title": "Review project setup"}
         result = await self.call(process, "start_conversation", launch)
         self.assertEqual(result["status"], "completed", result)
         child_id = result["child_operation_id"]
@@ -149,6 +150,7 @@ class SuiteToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(child["project"], project["name"])
         self.assertEqual(child["cwd"], project["path"])
         self.assertEqual(child["mode"], "work")
+        self.assertEqual(child["title"], "Review project setup")
         self.assertEqual(result["url"], "#/chat/" + child_id)
         repeated = await self.call(process, "start_conversation", launch)
         self.assertEqual(repeated["child_operation_id"], child_id)
@@ -175,7 +177,7 @@ class SuiteToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("delegate_conversation_task", names)
         self.assertIn("submit_conversation_workflow", names)
         self.assertNotIn("start_terminal_execution", names)
-        args = dict(self.startup("task"), instruction="Produce a short report")
+        args = dict(self.startup("task"), instruction="\n  Produce   a short report\nMore detail")
         delegated = await self.call(process, "delegate_conversation_task", args)
         self.assertEqual(delegated["status"], "completed", delegated)
         self.assertEqual(delegated["operation_id"], "task")
@@ -191,6 +193,7 @@ class SuiteToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(task["result"]["report"])
         child_id = task["execution_id"]
         self.assertEqual(self.chats.get(child_id)["originChatId"], "created")
+        self.assertEqual(self.chats.get(child_id)["title"], "Produce a short report")
         await self.stop_client(process)
         await self.chats.close()
         self.chats = self.new()
@@ -229,7 +232,7 @@ class SuiteToolTests(unittest.IsolatedAsyncioTestCase):
             self.startup("pipeline"),
             name="Suite tool workflow",
             steps=[
-                {"id": "first", "instruction": "Produce the first report"},
+                {"id": "first", "title": "Initial report", "instruction": "Produce the first report"},
                 {
                     "id": "second",
                     "instruction": "Verify the preceding report",
@@ -255,6 +258,11 @@ class SuiteToolTests(unittest.IsolatedAsyncioTestCase):
                     break
                 await asyncio.sleep(0.03)
         self.assertEqual(observed["runner"]["state"], "completed", observed)
+        for step, title in {"first": "Initial report", "second": "Verify the preceding report"}.items():
+            task = await self.call(
+                process, "get_delegated_task", {"task_id": observed["workflow"]["steps"][step]["task_id"]}
+            )
+            self.assertEqual(self.chats.get(task["execution_id"])["title"], title)
         result = await self.call(
             process, "get_execution_workflow_result", {"workflow_id": key}
         )
@@ -392,6 +400,7 @@ class SuiteToolTests(unittest.IsolatedAsyncioTestCase):
         started = await self.call(process, "start_conversation", self.startup("child"))
         self.assertEqual(started["status"], "completed", started)
         child = started["result"]["conversation_id"]
+        self.assertEqual(self.chats.get(child)["title"], "Child conversation")
         await self.call(
             process,
             "send_conversation_message",
@@ -404,6 +413,7 @@ class SuiteToolTests(unittest.IsolatedAsyncioTestCase):
                     break
                 await asyncio.sleep(0.03)
         self.assertEqual(snapshot["originChatId"], "created")
+        self.assertEqual(snapshot["title"], "permission")
         await self.chats.execute(
             "chat-answer",
             dict(

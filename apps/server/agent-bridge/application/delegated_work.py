@@ -10,6 +10,7 @@ from orchestration_mcp.errors import OrchestrationError
 from orchestration_mcp.task_reports import result_body
 from orchestration_mcp.executions import ExecutionServices
 from chat_state import database_path
+from application.chat_titles import delegated_title
 
 
 def read_delegated_work(adapter, op, args):
@@ -85,7 +86,7 @@ class DelegatedWork:
         return dict(taskId=task_id, attemptId=task.get("attempt_id"),
                     status=task.get("status", "unavailable"), mode=task.get("mode", "unknown"),
                     provider=task.get("provider", "unknown"),
-                    title=(task.get("instruction", "").splitlines() or ["Delegated task"])[0][:160],
+                    title=delegated_title(task),
                     parentChat={"id": parent["id"], "title": parent.get("title", "Parent conversation")},
                     childChat=child, executionId=task.get("execution_id"), turnId=task.get("turn_id"),
                     reportAccepted=accepted, executionOutcome=task.get("execution_outcome"))

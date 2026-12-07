@@ -26,12 +26,13 @@ TASKS = list(TASK_READ_TOOLS)
 TASKS.append(
     tool(
         "delegate_conversation_task",
-        "Assign a task to a new structured conversation and receive its authenticated result through Carrier.",
+        "Assign a task to a new structured conversation and receive its authenticated result through Carrier. Optionally provide a short display title.",
         {
             "provider": {"type": "string", "enum": ["codex", "opencode"]},
             "environment_id": S,
             "cwd": DIRECTORY,
             "instruction": TEXT,
+            "title": S,
             "settings": OBJECT,
             "resources": OBJECT,
         },

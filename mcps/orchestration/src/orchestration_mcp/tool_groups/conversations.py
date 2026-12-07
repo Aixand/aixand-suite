@@ -5,12 +5,13 @@ from .common import S, DIRECTORY, TEXT, OBJECT, CURSOR, BOOL, tool
 CONVERSATIONS = [
     tool(
         "start_conversation",
-        "Start a structured conversation in an exact agent environment. Provide exactly one of project_id or cwd. Retain the operation ID.",
+        "Start a structured conversation in an exact agent environment. Provide exactly one of project_id or cwd. Optionally provide a short display title. Retain the operation ID.",
         {
             "provider": {"type": "string", "enum": ["codex", "opencode"]},
             "environment_id": S,
             "cwd": DIRECTORY,
             "project_id": S,
+            "title": S,
             "settings": OBJECT,
             "codex_server_mode": {"type": "string", "enum": ["separate", "shared"]},
             "task_id": S,

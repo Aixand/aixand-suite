@@ -196,6 +196,9 @@ class Workflows:
                     "workflow_id": key,
                     "runner_key": "orchestration:" + key,
                     "plan": plan,
+                    # Retain explicit labels separately so existing workflows keep
+                    # their original delegation arguments on effect retry.
+                    "step_titles": {step["id"]: step["title"] for step in steps if "title" in step},
                     "cwd": str(cwd.resolve()),
                     "provider": args["provider"],
                     "environment_id": args["environment_id"],
@@ -315,6 +318,8 @@ class Workflows:
                 "instruction": instruction,
                 "operation_id": operation_id,
             }
+            if step["id"] in row.get("step_titles", {}):
+                request["title"] = row["step_titles"][step["id"]]
             result = await self.executions.execute(
                 "delegate_conversation_task", request
             )
