@@ -11,9 +11,11 @@ describe('provider chat contracts', () => {
     expect(valid('chat-config-set', { key: crypto.randomUUID(), chatId: crypto.randomUUID(), configId: 'model', value: 'advertised-model' })).toBe(true);
     expect(valid('chat-config-set', { key: crypto.randomUUID(), chatId: crypto.randomUUID(), configId: 'model', value: { command: 'arbitrary' } })).toBe(false);
   });
-  it('rejects removed backends while allowing Antigravity SDK chats', () => {
+  it('accepts Antigravity ACP chats and rejects removed backends', () => {
     const args = { key: crypto.randomUUID(), profile: 'work', mode: 'chat' };
+    expect(valid('chat-create', { ...args, provider: 'antigravity', profile: 'default', backend: 'antigravity-acp' })).toBe(true);
     expect(valid('chat-create', { ...args, provider: 'antigravity', backend: 'antigravity-sdk' })).toBe(true);
+    expect(valid('chat-create', { ...args, provider: 'claude', backend: 'antigravity-acp' })).toBe(false);
     expect(valid('chat-create', { ...args, backend: 'gemini-acp' })).toBe(false);
   });
   it('keeps profile sign-in distinct from saved login and maintenance', () => {

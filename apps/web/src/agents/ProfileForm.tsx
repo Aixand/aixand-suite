@@ -152,7 +152,7 @@ export function ProfileForm({ agents: a, profile, formId, disabled, error, act, 
         }]} />}
       </section>
       <Accordion allowsMultipleExpanded items={[
-        ...(!creating && typeof profile !== 'string' && ['claude', 'antigravity'].includes(profile.provider) ? [{
+        ...(!creating && typeof profile !== 'string' && profile.provider === 'claude' ? [{
           id: 'sdk-credentials', title: profile.provider === 'claude' ? 'SDK authentication' : 'Chat API credentials', content: <SdkCredentials agents={a} profile={profile} disabled={disabled}
             onSelectionChange={changes => setAccountChanges(value => ({ ...value, ...changes }))} />,
         }] : []),

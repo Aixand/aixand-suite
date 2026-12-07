@@ -317,10 +317,10 @@ function ChatSurface({ workspace: w, navigate, chatId, supervisionId, supervisin
   const providerChoice = profile?.provider ?? ''
   const providerName = (id: string) => (id === 'claude' ? w.agents.catalog?.backends?.find(row => row.id === 'claude-sdk')?.label : undefined) ??
     w.agents.catalog?.capabilities.find(row => row.provider === id)?.label ??
-    ({ codex: 'Codex', claude: 'Claude', antigravity: 'Antigravity', opencode: 'OpenCode' } as Record<string, string>)[id] ?? id
+    ({ codex: 'Codex', claude: 'Claude', antigravity: 'Antigravity', opencode: 'OpenCode', copilot: 'GitHub Copilot' } as Record<string, string>)[id] ?? id
   const providerOptions: SelectOption[] = [...new Set(w.chatProfiles.map(p => p.provider))].map(id => ({ id, label: providerName(id) }))
   const effectiveBackend = retainedChat ? retainedChat.backendRoute === 'managed' ? retainedChat.backend ?? '' : '' : backendChoice || (profile && ['claude', 'opencode', 'antigravity', 'copilot'].includes(profile.provider) ?
-    preferredBackend(w.agents.catalog?.backends, profile.provider)?.id ?? `${profile.provider}-${profile.provider === 'antigravity' ? 'sdk' : 'acp'}` : '')
+    preferredBackend(w.agents.catalog?.backends, profile.provider)?.id ?? `${profile.provider}-${profile.provider === 'copilot' ? 'sdk' : 'acp'}` : '')
   const backendOption = isRemoteChat ? undefined : w.agents.catalog?.backends?.find(row => row.id === (effectiveBackend || (profile?.provider === 'codex' ? 'native-codex' : '')) && row.provider === profile?.provider)
   const catalogProfile = w.agents.catalog?.profiles.find(row => row.id === agent)
   const selectedReadiness = catalogProfile?.readiness
@@ -331,7 +331,8 @@ function ChatSurface({ workspace: w, navigate, chatId, supervisionId, supervisin
   noticeContext.current = { composer, scope: noticeScope }
   const draftReadiness = notice?.scope === noticeScope && notice.setup ? notice.setup : catalogReadiness
   const terminalAvailable = Boolean(!activePreview && catalogProfile && profileTerminalAvailable(w.agents.catalog, catalogProfile))
-  const catalogTerminalFallback = profile?.provider !== 'claude' && terminalAvailable && (draftReadiness?.ready === false || backendOption?.available === false || !backendOption && profile?.provider !== 'codex')
+  const allowsTerminalFallback = !['claude', 'copilot'].includes(profile?.provider ?? '') && effectiveBackend !== 'antigravity-acp'
+  const catalogTerminalFallback = allowsTerminalFallback && terminalAvailable && (draftReadiness?.ready === false || backendOption?.available === false || !backendOption && profile?.provider !== 'codex')
   useEffect(() => {
     if (notice?.tone !== 'success') return
     const timer = setTimeout(() => {
@@ -342,8 +343,9 @@ function ChatSurface({ workspace: w, navigate, chatId, supervisionId, supervisin
   const selectedMcpServers = mcpServers ?? w.agents.catalog?.profiles.find((row) => row.id === agent)?.mcp?.servers ?? []
   const mcpSelection = { inherit: false, add: selectedMcpServers }
   const resourceArgs = { ...launchResourceArgs(resources, mcpServers === null ? undefined : mcpSelection), suiteTools: backendOption?.controls.suiteTools === false ? false : suiteTools }
-  const usesAppServer = (['codex', 'claude', 'antigravity'].includes(profile?.provider ?? '') || Boolean(backendOption)) && !activeRun
+  const usesAppServer = (['codex', 'claude', 'antigravity', 'copilot'].includes(profile?.provider ?? '') || Boolean(backendOption)) && !activeRun
   const activeChat = activePreview?.chat ? w.chats.snapshots[activePreview.id] : undefined
+  const readOnlyAntigravity = activeChat?.backend === 'antigravity-acp' && activeChat.statusReason === 'session_ended'
   const catalogDraft = !activePreview && usesAppServer && !catalogTerminalFallback
   const resourcePickerProps = { agents: w.agents, provider: profile?.provider as import('../agents/client').Provider ?? 'codex', profile: profile?.automatic ? null : profile?.name ?? '',
     applicationPreset: suiteTools && backendOption?.controls.suiteTools !== false ? 'controller' as const : 'basic' as const, cwd: selectedProject?.path,
@@ -354,15 +356,16 @@ function ChatSurface({ workspace: w, navigate, chatId, supervisionId, supervisin
   const resourcesValid = resourcePicker.valid
   const resourceValidationMessage = resourcePicker.inputsError ? 'Correct the resource instruction inputs before starting a conversation.' :
     resourcePicker.error || resourcePicker.catalogError || 'Checking selected resources…'
-  const nativeCatalogBackend = profile?.provider === 'codex' ? 'native-codex' : profile?.provider === 'opencode' ? 'opencode-native' : undefined
+  const nativeCatalogBackend = effectiveBackend === 'copilot-sdk' || effectiveBackend === 'copilot-acp' ? effectiveBackend :
+    profile?.provider === 'codex' ? 'native-codex' : profile?.provider === 'opencode' ? 'opencode-native' : undefined
   const discovery = useBackendDiscovery(w.agents, catalogDraft && profile && nativeCatalogBackend && catalogReadiness?.ready !== false && backendOption?.available !== false ? {
     provider: profile.provider, profile: profile.automatic ? null : profile.name, backend: nativeCatalogBackend,
     ...(selectedProject ? { projectId: selectedProject.id } : { draftId: configuration.draftId }),
     ...(modelChoice.profileId === agent && modelChoice.value ? { model: modelChoice.value } : {}),
   } : undefined)
   const readiness = notice?.scope === noticeScope && notice.setup ? notice.setup : discovery.setup ?? catalogReadiness
-  const terminalFallback = catalogTerminalFallback || profile?.provider !== 'claude' && terminalAvailable && readiness?.ready === false
-  const nativeModelDiscovery = Boolean(profile && (terminalFallback || catalogDraft && !nativeCatalogBackend))
+  const terminalFallback = catalogTerminalFallback || allowsTerminalFallback && terminalAvailable && readiness?.ready === false
+  const nativeModelDiscovery = Boolean(profile && (terminalFallback || catalogDraft && !nativeCatalogBackend && effectiveBackend !== 'antigravity-acp'))
   const nativeModels = useProfileModels(w.agents, nativeModelDiscovery && profile ? {
     id: agent, provider: profile.provider, profile: profile.automatic ? null : profile.name, auth: catalogProfile?.auth,
     revision: catalogProfile?.revision, cwd: selectedProject?.path ?? w.agents.catalog?.cwd ?? '',
@@ -491,7 +494,7 @@ function ChatSurface({ workspace: w, navigate, chatId, supervisionId, supervisin
   const sendLabel = pendingAttempt ? 'Retry request' : terminalFallback ? 'Open terminal' : executionMonitor ? 'Send direction' : followupOptions ?
     effectiveFollowupMode === 'queue' ? 'Send after this turn' : activeTurn ? 'Add to current turn' : 'Send message' :
     managedProfile ? activeRun || activePreview?.chat ? 'Send message' : 'Start agent' : mode === 'chat' ? 'Send message' : 'Create work draft'
-  const canSubmit = (Boolean(retainedChat) || terminalFallback || readiness?.ready !== false) && resourcesValid && (terminalFallback || invalidDraftSettings.length === 0) && (!activeChat?.initialConfiguration || activeChat.initialConfiguration.state === 'ready') && Boolean(profile && (retainedChat || terminalFallback || ((!['claude', 'antigravity'].includes(profile.provider) || Boolean(backendOption?.available)) && (!backendOption || backendOption.available))) && !busy && !activeChat?.syncing && !activeChat?.backendHistoryPending && !(managedBackend && activeTurn && !queueAvailable) && (!voice.engaged || voice.phase === 'active') && (terminalFallback ? w.agents.status === 'connected' : !managedProfile ||
+  const canSubmit = !readOnlyAntigravity && (Boolean(retainedChat) || terminalFallback || readiness?.ready !== false) && resourcesValid && (terminalFallback || invalidDraftSettings.length === 0) && (!activeChat?.initialConfiguration || activeChat.initialConfiguration.state === 'ready') && Boolean(profile && (retainedChat || terminalFallback || ((!['claude', 'antigravity', 'copilot'].includes(profile.provider) || Boolean(backendOption?.available)) && (!backendOption || backendOption.available))) && !busy && !activeChat?.syncing && !activeChat?.backendHistoryPending && !(managedBackend && activeTurn && !queueAvailable) && (!voice.engaged || voice.phase === 'active') && (terminalFallback ? w.agents.status === 'connected' : !managedProfile ||
     (usesAppServer ? (w.agents.status === 'connected' || Boolean(activePreview?.chat && activeChat)) && (pendingAttempt || !activePreview?.chat ||
       (activeChat && (!activeTurn || (!voice.engaged && (effectiveFollowupMode === 'queue' || activeChat.turnId))))) :
       w.carrier.status === 'connected' && w.carrier.service?.connected && w.carrier.service.agent_configured &&
@@ -563,7 +566,7 @@ function ChatSurface({ workspace: w, navigate, chatId, supervisionId, supervisin
   }
   const chatApi = useRef(w.chats)
   chatApi.current = w.chats
-  const needsChatRecovery = Boolean(!creationIncomplete && activePreview?.chat && (chatOpenFailed || recoveryWait || activeChat?.status === 'offline' || activeChat?.statusReason === 'notification_error' || activeChat?.sessionRecovery))
+  const needsChatRecovery = Boolean(!readOnlyAntigravity && !creationIncomplete && activePreview?.chat && (chatOpenFailed || recoveryWait || activeChat?.status === 'offline' || activeChat?.statusReason === 'notification_error' || activeChat?.sessionRecovery))
   const chatRecovery = useChatRecovery({
     id: activePreview?.chat ? activePreview.id : undefined,
     enabled: !creationIncomplete && w.agents.status === 'connected', needed: needsChatRecovery,
@@ -1777,6 +1780,10 @@ function ChatSurface({ workspace: w, navigate, chatId, supervisionId, supervisin
   </>
 
   const composerNotices: ComposerStatusNotice[] = []
+  if (readOnlyAntigravity) composerNotices.push({
+    id: 'antigravity-history', label: 'Chat history', tone: 'info', blocking: true,
+    title: 'This chat is read-only.', description: 'The Antigravity Chat worker stopped. Your saved messages are still available.',
+  })
   const creationActions = failedCreation ? creationAlternatives.map(backend => ({
     label: `Start new chat with ${backend.label}`, disabled: busy || voice.engaged, onPress: () => startWithBackend(backend.id),
   })) : []

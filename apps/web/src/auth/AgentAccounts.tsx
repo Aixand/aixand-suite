@@ -32,6 +32,7 @@ export function AgentAccounts({ progress, provider, catalog, operations, choice,
   const [savedChoice, setSavedChoice] = useState<{ provider: SetupProvider; auth: string } | null>(() =>
     preferSaved && !account.draft.auth && account.logins.length ? { provider, auth: account.logins[0].auth } : null)
   const { draft, native, logins, login, job, verification, ready } = account
+  const sharedAntigravity = provider === 'antigravity'
   const [accessChoice, setAccessChoice] = useState<'signin' | 'free' | null>(null)
   const optionalSignIn = native && provider === 'opencode' && !!actions.useFreeModels
   const needsAccessChoice = optionalSignIn && !draft.nativeProfile && !accessChoice
@@ -70,6 +71,8 @@ export function AgentAccounts({ progress, provider, catalog, operations, choice,
   }
 
   return <div className="setup-section-content setup-account-content">
+          {provider === 'copilot' && <p className="setup-note">Use your own GitHub account with Copilot access. <a href="https://docs.github.com/en/site-policy/github-terms/github-terms-for-additional-products-and-features#github-copilot" target="_blank" rel="noreferrer">GitHub Copilot terms</a></p>}
+          {sharedAntigravity && <p className="setup-note">Terminal and Chat use the Google sign-in on this Server. <a href="https://antigravity.google/terms/" target="_blank" rel="noreferrer">Antigravity terms</a></p>}
           {ready && !changing && !pending ? <div className="setup-account-connected">
             <span className="setup-account-symbol" data-unverified={unverified}><Icon name={unverified ? 'user-round' : 'circle-check'} /></span>
             <div>
@@ -93,9 +96,9 @@ export function AgentAccounts({ progress, provider, catalog, operations, choice,
             <Button variant="secondary" disabled={disabled} onPress={() => setAccessChoice('signin')}>Sign in to a provider<Icon name="arrow-right" /></Button>
             <Button variant="secondary" disabled={disabled} onPress={() => setAccessChoice('free')}>Continue without signing in<Icon name="arrow-right" /></Button>
           </div> : <>
-            {(native || importing) && <p className="setup-note">{native ? provider === 'opencode' && actions.useFreeModels ? accessChoice === 'free' ? 'Name your profile to use free models without signing in.' : 'Name your profile, then sign in to a provider.' : 'Name your profile, then sign in.'
+            {!sharedAntigravity && (native || importing) && <p className="setup-note">{native ? provider === 'opencode' && actions.useFreeModels ? accessChoice === 'free' ? 'Name your profile to use free models without signing in.' : 'Name your profile, then sign in to a provider.' : 'Name your profile, then sign in.'
               : `Use the ${setupName(provider, catalog)} account already signed in on the Suite host.`}</p>}
-            {native && catalog.capabilities.find(row => row.provider === provider)?.homeScope === 'shared' && <p className="setup-note">These profiles share the provider’s settings, conversation history, and OS login. Signing in applies to all of them.</p>}
+            {!sharedAntigravity && native && catalog.capabilities.find(row => row.provider === provider)?.homeScope === 'shared' && <p className="setup-note">These profiles share the provider’s settings, conversation history, and OS login. Signing in applies to all of them.</p>}
             {!native && logins.length > 0 && <SegmentedControl label="Account source" value={usingSaved ? 'saved' : 'new'} disabled={disabled}
               options={[{ value: 'new', label: 'New account' }, { value: 'saved', label: 'Saved accounts' }]}
               onChange={value => {
@@ -105,19 +108,19 @@ export function AgentAccounts({ progress, provider, catalog, operations, choice,
             <form className="setup-account-form" onSubmit={event => {
               event.preventDefault()
               if (disabled || pending) return
-              if (native) { if (!errors.profile) { if (optionalSignIn && accessChoice === 'free') actions.useFreeModels?.(); else actions.signInNative() } }
+              if (native) { if (sharedAntigravity || !errors.profile) { if (optionalSignIn && accessChoice === 'free') actions.useFreeModels?.(); else actions.signInNative() } }
               else if (usingSaved) useSaved()
               else if (!errors.login) actions.signIn()
             }}>
               {native && accessChoice !== 'free' && loginMethods.length > 1 && <Select variant="outlined" label="Sign-in method" value={loginMethod} disabled={disabled}
                 options={loginMethods.map(id => ({ id, label: id === 'device' ? 'Device code' : id === 'browser' ? 'Browser' : id === 'terminal' ? 'Provider terminal' : id }))}
                 onChange={loginMethod => actions.edit({ loginMethod })} />}
-              {native && accessChoice !== 'free' && loginMethod === 'device' && <p className="setup-note">Open the link shown in the sign-in terminal and enter the one-time code.</p>}
+              {native && accessChoice !== 'free' && loginMethod === 'device' && <p className="setup-note">{sharedAntigravity ? 'Open the link shown in the sign-in terminal, then paste Google’s code back into that terminal.' : 'Open the link shown in the sign-in terminal and enter the one-time code.'}</p>}
               {native ? <>
-                <TextField variant="outlined" label="Profile name" value={draft.profileName} disabled={disabled || !!draft.nativeProfile}
+                {!sharedAntigravity && <TextField variant="outlined" label="Profile name" value={draft.profileName} disabled={disabled || !!draft.nativeProfile}
                   hint="Use letters, numbers, hyphens, or underscores." error={errors.profile || undefined} required
-                  onChange={event => actions.edit({ profileName: event.target.value })} />
-                <Button type="submit" disabled={disabled || !!errors.profile}>{optionalSignIn && accessChoice === 'free' ? 'Create profile without signing in' : draft.nativeProfile ? 'Sign in to profile' : 'Create profile and sign in'}<Icon name="arrow-right" /></Button>
+                  onChange={event => actions.edit({ profileName: event.target.value })} />}
+                <Button type="submit" disabled={disabled || !sharedAntigravity && !!errors.profile}>{sharedAntigravity ? 'Connect Antigravity' : optionalSignIn && accessChoice === 'free' ? 'Create profile without signing in' : draft.nativeProfile ? 'Sign in to profile' : 'Create profile and sign in'}<Icon name="arrow-right" /></Button>
                 {optionalSignIn && !draft.nativeProfile && <Button variant="ghost" disabled={disabled} onPress={() => setAccessChoice(null)}>Change sign-in choice</Button>}
               </> : usingSaved ? <>
                 <Select variant="outlined" label="Saved account" value={selectedLogin?.auth} disabled={disabled}

@@ -40,9 +40,9 @@ const prompt = z
   .max(128)
   .regex(/^[A-Za-z0-9][A-Za-z0-9_.-]*$/);
 const digest = z.string().regex(/^sha256:[a-f0-9]{64}$/);
-const backend = z.enum(['native-codex', 'codex-acp', 'claude-acp', 'opencode-acp', 'opencode-native', 'claude-sdk', 'antigravity-sdk', 'copilot-acp', 'copilot-sdk']);
+const backend = z.enum(['native-codex', 'codex-acp', 'claude-acp', 'opencode-acp', 'opencode-native', 'claude-sdk', 'antigravity-acp', 'antigravity-sdk', 'copilot-acp', 'copilot-sdk']);
 const backendProviders = { 'native-codex': 'codex', 'codex-acp': 'codex', 'claude-acp': 'claude', 'claude-sdk': 'claude',
-  'opencode-acp': 'opencode', 'opencode-native': 'opencode', 'antigravity-sdk': 'antigravity', 'copilot-acp': 'copilot', 'copilot-sdk': 'copilot' };
+  'opencode-acp': 'opencode', 'opencode-native': 'opencode', 'antigravity-sdk': 'antigravity', 'antigravity-acp': 'antigravity', 'copilot-acp': 'copilot', 'copilot-sdk': 'copilot' };
 const resourceProvider = provider;
 const skillReference = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}\/[a-z0-9]+(?:-[a-z0-9]+)*@(?:[A-Za-z0-9][A-Za-z0-9_.-]*|sha256:[a-f0-9]{64})$/);
 const skillIdentity = z.object({ store: cwd, reference: skillReference }).strict();

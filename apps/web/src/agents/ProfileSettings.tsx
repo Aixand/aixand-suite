@@ -122,7 +122,7 @@ function AccountSettings({ agents, profile, navigate, onDraftChange }: SettingsP
     </form>}
     {connecting && <LoginSheet modal agents={agents} navigate={navigate} mode="new" initialProvider={profile.provider}
       open onUseLogin={setAuth} onClose={() => { setConnecting(false); requestAnimationFrame(() => accountActions.current?.focus()) }} />}
-    {['claude', 'antigravity'].includes(profile.provider) && <div className="agent-setting-row"><h3>Chat API key</h3><div className="agent-setting-content">
+    {profile.provider === 'claude' && <div className="agent-setting-row"><h3>Chat API key</h3><div className="agent-setting-content">
       <SdkCredentials agents={agents} profile={profile} disabled={disabled} compact onDirtyChange={setSdkDirty} onBusyChange={setSdkBusy} />
     </div></div>}
     <ProfileConnections agents={agents} profile={profile} preference />

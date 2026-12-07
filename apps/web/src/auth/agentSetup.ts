@@ -1,7 +1,7 @@
 import type { AgentJob, Catalog, Provider, ProviderInfo } from '../agents/client'
 import { isPendingOperation } from '../agents/operationState'
 
-export const setupProviders = ['codex', 'opencode', 'claude'] as const
+export const setupProviders = ['codex', 'opencode', 'claude', 'copilot', 'antigravity'] as const
 export type SetupProvider = string
 export const setupLabel: Record<SetupProvider, string> = {
   codex: 'Codex', opencode: 'OpenCode', claude: 'Claude Code', antigravity: 'Antigravity', copilot: 'GitHub Copilot',
@@ -165,14 +165,17 @@ export function previewProviders(environment: SetupEnvironment): ProviderInfo[] 
     version: provider === 'codex' ? '0.166.0' : null, path: provider === 'codex' ? '/preview/bin/codex' : null,
     method: provider === 'codex' ? 'installer' : null, canUpdate: false, error: null, activeProfiles: [],
     methods: environment.managedSupported ? [{ id: 'installer', label: 'Managed installation', error: null }] : [],
-    setup: { docs: { codex: 'https://learn.chatgpt.com/docs/codex/cli', opencode: 'https://opencode.ai/v2/docs/', claude: 'https://code.claude.com/docs/en/setup' }[provider],
-      verifyCommand: `${provider} --version`,
+    setup: { docs: { codex: 'https://learn.chatgpt.com/docs/codex/cli', opencode: 'https://opencode.ai/v2/docs/', claude: 'https://code.claude.com/docs/en/setup',
+      copilot: 'https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli',
+      antigravity: 'https://antigravity.google/docs/cli/install/' }[provider],
+      verifyCommand: `${provider === 'antigravity' ? 'agy' : provider} --version`,
       methods: [{ id: 'installer', label: 'Managed installation', command: `agent install ${provider} --yes`, error: null }] },
   }))
 }
 export function previewCatalog(): Catalog {
   return { profiles: [], auths: [], cwd: '/preview/projects', capabilities: setupProviders.map(provider => ({
-    provider, label: setupLabel[provider], loginMethods: provider === 'codex' ? ['browser', 'device'] : ['terminal'], defaultLoginMethod: provider === 'codex' ? 'browser' : 'terminal', installed: provider === 'codex',
+    provider, label: setupLabel[provider], loginMethods: provider === 'codex' ? ['browser', 'device'] : ['copilot', 'antigravity'].includes(provider) ? ['device', 'terminal'] : ['terminal'],
+    defaultLoginMethod: provider === 'codex' ? 'browser' : ['copilot', 'antigravity'].includes(provider) ? 'device' : 'terminal', installed: provider === 'codex',
     savedModels: true, budgets: provider === 'codex', authMode: 'native', savedAuth: false,
   })) }
 }

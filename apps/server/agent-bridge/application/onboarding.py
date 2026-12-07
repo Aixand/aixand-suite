@@ -9,7 +9,8 @@ import time
 from agent_manager import Error
 import conversation_manager
 
-SUPPORTED_PROVIDERS = ("codex", "opencode", "claude")
+SUPPORTED_PROVIDERS = ("codex", "opencode", "claude", "copilot", "antigravity")
+NATIVE_STATUS_PROVIDERS = ("codex", "claude", "copilot", "antigravity")
 LOGIN_STATUS_MAX_AGE = 60
 
 
@@ -21,13 +22,26 @@ def claude_sdk_support():
     return check()
 
 
+def copilot_sdk_support():
+    check = getattr(conversation_manager, "sdk_support", None)
+    if check is None:
+        return dict(compatible=False, installedVersion=None, recommendedVersion=None,
+                    reason="Update Conversation Manager on the workspace host to use Copilot Chat.")
+    return check("copilot")
+
+
+def antigravity_acp_support(version):
+    check = getattr(conversation_manager, "antigravity_acp_support", None)
+    return check(version) if check else {"compatible": False, "reason": "Update the Suite Server to use Antigravity Chat."}
+
+
 async def refresh_login(client, profile):
     """Reconcile external native sign-ins without probing on every catalog poll."""
     profile = deepcopy(profile)
     login = profile.get("login") or {}
     checked = login.get("checked_at")
     fresh = isinstance(checked, (int, float)) and 0 <= time.time() - checked < LOGIN_STATUS_MAX_AGE
-    if profile.get("provider") in ("codex", "claude") and not fresh:
+    if profile.get("provider") in NATIVE_STATUS_PROVIDERS and not fresh:
         try:
             profile["login"] = await asyncio.wait_for(client.login_status(profile["profile"]), timeout=22)
         except (Error, OSError, asyncio.TimeoutError):
@@ -40,7 +54,9 @@ async def inventory(client, clients, credentials=None):
     snapshot = deepcopy(await client.providers())
     for row in snapshot["providers"]:
         provider = row["provider"]
-        if provider in ("codex", "claude") and provider in clients and row.get("terminalUsable", row.get("usable", False)):
+        if provider == "antigravity":
+            row["profiles"] = [profile for profile in row.get("profiles", []) if profile.get("profile") == "default"]
+        if provider in NATIVE_STATUS_PROVIDERS and provider in clients and row.get("terminalUsable", row.get("usable", False)):
             row["profiles"] = list(await asyncio.gather(*(
                 refresh_login(clients[provider], profile) for profile in row.get("profiles", [])
             )))
@@ -54,7 +70,7 @@ def login_ready(login):
     )
 
 
-def profile_view(profile, installed=True, credentials=None, sdk=None):
+def profile_view(profile, installed=True, credentials=None, sdk=None, cli_version=None):
     profile = deepcopy(profile)
     login = profile.get("login") or {}
     ready = installed and (profile.get("provider") == "opencode" or login_ready(login))
@@ -67,6 +83,31 @@ def profile_view(profile, installed=True, credentials=None, sdk=None):
         "verification": verification if ready else "unchecked",
     }
     profile["readiness"] = {**profile.get("readiness", {}), **terminal, "terminal": terminal}
+    if profile.get("provider") == "copilot":
+        terminal.update(available=installed, signInRequired=installed and not ready)
+        sdk = sdk or copilot_sdk_support()
+        if not installed:
+            chat = dict(ready=False, code="cli_required", reason="Install a compatible Copilot CLI on the workspace host.")
+        elif not sdk["compatible"]:
+            chat = dict(ready=False, code="sdk_required", reason=sdk["reason"])
+        elif login.get("state") != "signed-in":
+            chat = dict(ready=False, code="sign_in_required", reason="Sign in to this Copilot profile and check its status.")
+        else:
+            chat = dict(ready=True, verification="verified")
+        profile.update(sdk_authentication="profile-login")
+        profile["readiness"].update(chat=chat, backends={"copilot-sdk": chat})
+    if profile.get("provider") == "antigravity":
+        terminal.update(available=installed, signInRequired=installed and not ready)
+        acp = antigravity_acp_support(cli_version)
+        if not installed:
+            chat = dict(ready=False, code="cli_required", reason="Install the official Antigravity CLI on the Server.")
+        elif not acp["compatible"]:
+            chat = dict(ready=False, code="upgrade_required", reason=acp["reason"])
+        elif login.get("state") != "signed-in":
+            chat = dict(ready=False, code="sign_in_required", reason="Connect your Google account to Antigravity on the Server.")
+        else:
+            chat = dict(ready=True, verification="verified")
+        profile["readiness"].update(chat=chat, backends={"antigravity-acp": chat})
     if profile.get("provider") == "claude":
         terminal.update(available=installed, signInRequired=installed and not ready)
         credential = None
@@ -110,7 +151,12 @@ def inventory_view(snapshot, credentials=None):
             row["sdkInstallations"] = [dict(backend="claude-sdk", label="Claude Agent SDK",
                 package="claude-agent-sdk", version=sdk["installedVersion"], requiredVersion=sdk["recommendedVersion"],
                 required=False, installer=None, available=sdk["compatible"], error=sdk["reason"])]
-        row["profiles"] = [profile_view(profile, installed, credentials, sdk) for profile in row.get("profiles", [])]
+        elif row["provider"] == "copilot":
+            sdk = copilot_sdk_support()
+            row["sdkInstallations"] = [dict(backend="copilot-sdk", label="Copilot SDK",
+                package="github-copilot-sdk", version=sdk["installedVersion"], requiredVersion=sdk["recommendedVersion"],
+                required=False, installer=None, available=sdk["compatible"], error=sdk["reason"])]
+        row["profiles"] = [profile_view(profile, installed, credentials, sdk, row.get("version")) for profile in row.get("profiles", [])]
         row["configured"] = installed and bool(row["profiles"])
     snapshot.update(providers=providers, configured=any(row["configured"] for row in providers),
                     inventoryComplete=len(providers) == len(SUPPORTED_PROVIDERS) and all(row.get("available") for row in providers))
@@ -119,11 +165,10 @@ def inventory_view(snapshot, credentials=None):
 
 async def get_profile(client, name, credentials=None):
     profile = await refresh_login(client, await client.get_profile(name))
-    installed = True
-    if profile.get("provider") == "claude":
+    if profile.get("provider") in ("claude", "copilot", "antigravity"):
         doctor = await client.readiness(name)
-        installed = cli_ready(doctor)
-    return profile_view(profile, installed, credentials)
+        return profile_view(profile, cli_ready(doctor), credentials, cli_version=(doctor.get("installation") or {}).get("version"))
+    return profile_view(profile, credentials=credentials)
 
 
 def cli_ready(doctor):
@@ -136,17 +181,20 @@ def cli_ready(doctor):
 async def readiness(client, name, credentials=None):
     # Codex needs sign-in. OpenCode can use free models without sign-in.
     profile = await client.get_profile(name)
-    if profile.get("provider") in ("codex", "claude"):
+    if profile.get("provider") in NATIVE_STATUS_PROVIDERS:
         # These providers have bounded native status probes. Recheck at explicit
         # acceptance rather than treating a cached login as current evidence.
         await client.login_status(name)
     doctor = await client.readiness(name)
-    result = profile_view({**profile, "login": doctor.get("login") or profile.get("login")}, cli_ready(doctor), credentials)
+    result = profile_view({**profile, "login": doctor.get("login") or profile.get("login")}, cli_ready(doctor), credentials,
+                          cli_version=(doctor.get("installation") or {}).get("version"))
     return {**result["readiness"], "environment_id": profile["environment_id"],
             "profile_id": profile["profile_id"], "login": doctor.get("login")}
 
 
 async def create_profile(client, arguments):
+    if client.manager.provider == "antigravity":
+        raise Error("Antigravity uses the Server’s shared connection. Select its default profile to sign in.")
     if any(arguments.get(key) for key in ("auth", "claudeAccountId", "sdkCredential")):
         raise Error("Native profiles use their own provider login; saved-login assignments are unavailable")
     result = await client.manage_profiles(

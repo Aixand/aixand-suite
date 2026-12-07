@@ -17,13 +17,17 @@ import time
 
 from conversation_manager import ConversationError
 from orchestration_mcp.executions import ExecutionServices
+from orchestration_mcp.errors import OrchestrationError
 from chat_state import ACTIVE_TERMINALS, ChatState, database_path
 from application.chat_titles import title_from_message
 from application.services.projects import Projects
 from application.services.spawn_access import SpawnAccess
 
 
-BACKENDS = {"codex": "native-codex", "opencode": "opencode-native", "claude": "claude-sdk"}
+BACKENDS = {"codex": "native-codex", "opencode": "opencode-native", "claude": "claude-sdk", "copilot": "copilot-sdk",
+            "antigravity": "antigravity-acp"}
+PROFILE_SDK_PROVIDERS = ("claude", "copilot")
+NATIVE_AUTH_CHAT_PROVIDERS = (*PROFILE_SDK_PROVIDERS, "antigravity")
 
 
 def checked(value):
@@ -508,7 +512,14 @@ class SuiteChats:
         if record.get("suiteToolContext"):
             await self.tools.ensure(record, read_only=bool(record.get("toolsRevoked")))
         args = self.cid(record)
-        state = await self.call("inspect_conversation", args)
+        try:
+            state = await self.call("inspect_conversation", args)
+            if record.get("provider") == "antigravity" and state.get("closed"):
+                return await self.antigravity_history(record)
+        except (ConversationError, OrchestrationError, OSError):
+            if record.get("provider") != "antigravity":
+                raise
+            return await self.antigravity_history(record)
         settings, commands, items, capabilities = await asyncio.gather(
             self.call("get_conversation_settings", args),
             self.call("list_conversation_commands", args),
@@ -640,6 +651,20 @@ class SuiteChats:
             self.watch(identifier)
         return result
 
+    async def antigravity_history(self, record):
+        items = await self.history(record)
+        visible = bounded_items(items)
+        result = self.public(record, full=True)
+        result.update(status="offline", statusReason="session_ended",
+                      items=visible, historyTruncated=len(items) > len(visible),
+                      historyCursor=visible[0]["id"] if visible and len(items) > len(visible) else None,
+                      chatCapabilities=dict(queue=False, steer=False, workflows=False))
+        if record.get('status') != 'offline' or record.get('statusReason') != result['statusReason']:
+            record.update(status=result['status'], statusReason=result['statusReason'], revision=record['revision'] + 1)
+            self.save(record)
+            result['revision'] = record['revision']
+        return result
+
     def watch(self, identifier):
         if not self.closing and (
             identifier not in self.watchers or self.watchers[identifier].done()
@@ -654,7 +679,7 @@ class SuiteChats:
                 async with self.locks.setdefault(identifier, asyncio.Lock()):
                     record = self.get(identifier)
                     state = await self.call("inspect_conversation", self.cid(record))
-                    if await self.approvals.apply(record, state):
+                    if record.get('provider') != 'antigravity' and await self.approvals.apply(record, state):
                         state = await self.call("inspect_conversation", self.cid(record))
                     current = json.dumps([state, self.approvals.get()["revision"]], sort_keys=True)
                     view = self.history_views.get(identifier, {})
@@ -671,6 +696,8 @@ class SuiteChats:
                 if signature != previous:
                     self.output(dict(type="chat-updated", chat=snapshot))
                     previous = signature
+                if record.get('provider') == 'antigravity' and snapshot.get('status') == 'offline':
+                    return
                 await asyncio.sleep(0.25)
         except asyncio.CancelledError:
             raise
@@ -679,6 +706,14 @@ class SuiteChats:
                 record = self.get(identifier)
             except ConversationError:
                 return
+            if record.get('provider') == 'antigravity' and isinstance(error, (ConversationError, OrchestrationError, OSError)):
+                try:
+                    snapshot = await self.antigravity_history(record)
+                except (ConversationError, OrchestrationError, OSError):
+                    pass
+                else:
+                    self.output(dict(type='chat-updated', chat=snapshot))
+                    return
             record.update(
                 status="offline",
                 error=str(error)[:500],
@@ -743,7 +778,7 @@ class SuiteChats:
             manager = self.adapter.clients[provider].manager
             target = (
                 manager.resolve_profile(args.get("profile"))
-                if args.get("profile") is not None or provider == "claude"
+                if args.get("profile") is not None or provider in NATIVE_AUTH_CHAT_PROVIDERS
                 else await asyncio.to_thread(
                     manager.select_profile, model=args.get("model")
                 )
@@ -752,11 +787,11 @@ class SuiteChats:
                 target = manager.resolve_profile(target["profile"])
             credential = self.claude_credentials.assigned(target.profile_id) if provider == "claude" and self.claude_credentials else None
             model = args.get("model")
-            if provider == "claude":
-                if not credential:
-                    raise ConversationError("credential_required", "Assign an Anthropic API key to this Claude profile to use Chat")
+            if provider == "claude" and not credential:
+                raise ConversationError("credential_required", "Assign an Anthropic API key to this Claude profile to use Chat")
+            if provider in NATIVE_AUTH_CHAT_PROVIDERS:
                 if args.get("suiteTools") or args.get("applicationPreset") == "controller":
-                    raise ConversationError("unsupported", "Claude Chat does not support Suite orchestration tools")
+                    raise ConversationError("unsupported", "This Chat backend does not support Suite orchestration tools")
                 if not model:
                     model = (await self.adapter.clients[provider].get_profile(target)).get("model")
             project = (
@@ -782,12 +817,15 @@ class SuiteChats:
                                if provider == "codex" else args.get("permissionMode"))
             if permission_mode:
                 launch_access(provider, permission_mode)
+            layers = [] if provider == "antigravity" else self.instruction_defaults.layers(provider, target, args.get("resources") or {})
             captured, report = await asyncio.to_thread(
                 self.resources.capture,
                 {**args, "suiteTools": False, "applicationPreset": "basic"},
                 cwd,
-                instruction_layers=self.instruction_defaults.layers(provider, target, args.get("resources") or {}),
+                instruction_layers=layers,
             )
+            if provider == "antigravity" and captured.get("settings"):
+                raise ConversationError("unsupported", "Antigravity Chat uses the CLI’s native resources")
             now = time.time() * 1000
             record = dict(
                 suiteToolsRequested=bool(args.get("suiteTools")),
@@ -840,7 +878,7 @@ class SuiteChats:
             settings["access"] = launch_access(
                 record["provider"], record["permissionMode"]
             )
-        if record["provider"] == "claude":
+        if record["provider"] in NATIVE_AUTH_CHAT_PROVIDERS:
             settings["access"] = {"permission_mode": "ask"}
         operation = await self.executions.execute(
             "start_conversation",
@@ -852,6 +890,8 @@ class SuiteChats:
                 operation_id=record["startupOperation"],
             ),
             **({"claude_credential_id": record["claudeCredentialId"]} if record["provider"] == "claude" else {}),
+            **({"copilot_chat": True} if record["provider"] == "copilot" else {}),
+            **({"antigravity_chat": True} if record["provider"] == "antigravity" else {}),
         )
         record.update(
             startupStatus=operation["status"],
@@ -984,7 +1024,7 @@ class SuiteChats:
         if not Path(cwd).is_dir():
             raise ConversationError("validation", "Choose an existing workspace")
         manager = self.adapter.clients[provider].manager
-        target = manager.resolve_profile(args.get("profile")) if args.get("profile") is not None or provider == "claude" else await asyncio.to_thread(manager.select_profile, model=args.get("model"))
+        target = manager.resolve_profile(args.get("profile")) if args.get("profile") is not None or provider in PROFILE_SDK_PROVIDERS else await asyncio.to_thread(manager.select_profile, model=args.get("model"))
         if isinstance(target, dict):
             target = manager.resolve_profile(target["profile"])
         snapshot, report = await asyncio.to_thread(
@@ -993,7 +1033,7 @@ class SuiteChats:
             cwd,
             instruction_layers=self.instruction_defaults.layers(provider, target, args.get("resources") or {}),
         )
-        if args.get("applicationPreset") == "controller" and provider != "claude":
+        if args.get("applicationPreset") == "controller" and provider not in PROFILE_SDK_PROVIDERS:
             report["items"].append(
                 dict(
                     id="suite-tools",
@@ -1269,10 +1309,10 @@ class SuiteChats:
         if op == "chat-create-status":
             return await self.creation_status(record)
         if op == "chat-backend-resume":
-            if record["provider"] != "claude":
+            if record["provider"] not in PROFILE_SDK_PROVIDERS:
                 raise ConversationError("unsupported", "Unsupported Suite operation: " + op)
             if record.get("startupStatus") != "completed":
-                raise ConversationError("conflict", "Only a confirmed Claude conversation can be resumed")
+                raise ConversationError("conflict", "Only a confirmed conversation can be resumed")
             await self.executions.reconnect_conversation(record["sdkExecutionId"], operation_id=args["key"])
             return await self.snapshot(record["id"])
         if op == "chat-open":
@@ -1280,7 +1320,7 @@ class SuiteChats:
                 page = self.search_index.page(record['id'], args)
                 return {**self.public(record, full=True), **dict(items=page['items'], historyCursor=page['cursor'],
                     historyAfter=page['after'], historyUnavailable=page['unavailable'], indexedHistory=True, searchItemId=args['around'])}
-            if record.get("startupStatus") == "completed":
+            if record.get("startupStatus") == "completed" and record.get("provider") != "antigravity":
                 await self.executions.reconnect_conversation(record["sdkExecutionId"])
             return await self.snapshot(record["id"])
         if op == "chat-history":

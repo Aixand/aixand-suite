@@ -29,6 +29,49 @@ sdk = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sdk)
 
 
+class CopilotChatRoutes(unittest.IsolatedAsyncioTestCase):
+    async def test_copilot_profile_launch_and_restore_use_the_sdk(self):
+        from agent_manager import Client
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        config = root / 'providers.toml'
+        config.write_text(f'[providers.copilot]\nexecutable={json.dumps(sys.executable)}\n')
+        agents = {provider: Client(provider, root=root / 'agents', config=config, runtime=object())
+                  for provider in ('codex', 'copilot')}
+        created = await agents['copilot'].manage_profiles('create_profile', {'name': 'work'})
+        environment_id = created['profile']['environment_id']
+        launches, credentials = [], []
+
+        class FixtureClient(ConversationClient):
+            async def launch(self, prepared, *, operation_id, process=None):
+                credentials.append(prepared.credential_refs)
+                fixture = StandaloneLauncher(self.home, service_factory='conversation_manager.fixture_sdk:factory')
+                result = await super().launch(prepared, launcher=fixture, operation_id=operation_id)
+                launches.append((fixture, result['result']['connection_ref']['runtime_ref']))
+                return result
+
+        async def stop_workers():
+            for launcher, ref in launches:
+                await launcher.terminate(ref, operation_id='cleanup:' + uuid.uuid4().hex)
+
+        executions = ExecutionServices(root / 'execution', config=config, manager_home=root / 'agents',
+                                       conversation_factory=FixtureClient)
+        adapter = SimpleNamespace(clients=agents, cwd=str(root), runtime=SimpleNamespace(connection_options={'home': str(root / 'runtime')}))
+        chats = sdk.SuiteChats(adapter, output=lambda _: None, state_path=root / 'suite.sqlite3', executions=executions)
+        self.addAsyncCleanup(stop_workers)
+        self.addAsyncCleanup(chats.close)
+        chat = await chats.execute('chat-create', dict(key='copilot-create', provider='copilot', profile='work', backend='copilot-sdk'))
+        record = chats.get(chat['id'])
+        self.assertEqual(chat['backend'], 'copilot-sdk')
+        self.assertEqual(record['environmentId'], environment_id)
+        original = executions.binding(record['sdkExecutionId'], 'conversation')['reference']
+        await launches[0][0].terminate(launches[0][1], operation_id='stop-for-restore')
+        await chats.execute('chat-backend-resume', {'chatId': chat['id'], 'key': 'restore-copilot'})
+        restored = executions.binding(record['sdkExecutionId'], 'conversation')
+        self.assertEqual(restored['reference']['native_session_id'], original['native_session_id'])
+        self.assertEqual(credentials, [[dict(provider='copilot', method='copilot-login', id=environment_id)]] * 2)
+
+
 class ClaudeChatRoutes(unittest.IsolatedAsyncioTestCase):
     async def test_managed_chat_requires_assigned_key_and_restores_same_session_after_rotation(self):
         from agent_manager import Client
@@ -226,6 +269,15 @@ class CompletionReadStateTests(unittest.IsolatedAsyncioTestCase):
             snapshot = await self.store.snapshot("chat")
             self.assertEqual(snapshot["status"], outcome)
             self.assertIsNone(snapshot.get("latestCompletedTurnId"))
+
+    async def test_stopped_antigravity_chat_opens_from_the_saved_journal(self):
+        self.store.save({**self.record, 'provider': 'antigravity', 'backend': 'antigravity-acp'})
+        self.store.call = AsyncMock(side_effect=ConversationError('runtime_stopped', 'Worker stopped'))
+        snapshot = await self.store.execute('chat-open', {'chatId': 'chat'})
+        self.assertEqual((snapshot['status'], snapshot['statusReason']), ('offline', 'session_ended'))
+        self.assertEqual(snapshot['items'][0]['text'], 'Finished')
+        self.assertFalse(snapshot['chatCapabilities']['queue'])
+        self.store.watch.assert_not_called()
 
 
 class SuiteSdkChatRoutes(unittest.IsolatedAsyncioTestCase):
@@ -820,7 +872,7 @@ class BridgeCatalog(unittest.IsolatedAsyncioTestCase):
         main_spec.loader.exec_module(bridge)
         adapter = bridge.Adapter.__new__(bridge.Adapter)
         for operation, arguments in (
-            ("profiles", {"provider": "copilot"}),
+            ("profiles", {"provider": "gemini"}),
             ("claude-accounts", {}),
             ("claude-account-delete", {"key": "unchanged"}),
         ):

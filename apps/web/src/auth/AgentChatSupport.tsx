@@ -18,7 +18,7 @@ export function AgentChatSupport({ info, operations, disabled, onInstall, onChec
   const pending = jobs.find(isPendingOperation)
   const receipt = jobs.filter(job => job.kind === 'install-sdk').sort((a, b) => b.createdAt - a.createdAt)[0]
   return <div className="setup-section-content">
-    <p>{info.provider === 'copilot' ? 'Copilot ACP chat is available with the CLI. Install Copilot SDK to choose models before starting a chat, then select Copilot SDK in Chat settings.'
+    <p>{info.provider === 'copilot' ? 'Copilot Chat uses the GitHub account signed in through your selected Copilot profile.'
       : info.provider === 'claude' ? 'Claude Chat uses the Agent SDK and an Anthropic API key assigned to your profile.'
       : 'Install the provider’s SDK to connect it to Suite chat. This installs on the computer running Suite.'}</p>
     {sdks.map(sdk => <div className="setup-section-content" key={sdk.backend}>
@@ -29,14 +29,13 @@ export function AgentChatSupport({ info, operations, disabled, onInstall, onChec
         <p>Installed version: {sdk.version ?? 'Not installed'}</p>
       </details>
     </div>)}
-    {!ready && info.provider !== 'claude' && <Button disabled={disabled || !!pending} onPress={onInstall}>
+    {!ready && !['claude', 'copilot'].includes(info.provider) && <Button disabled={disabled || !!pending} onPress={onInstall}>
       {pending?.kind === 'install-sdk' ? 'Installing chat support…' : 'Install chat support'}
     </Button>}
-    {!ready && info.provider === 'claude' && <p role="status" className="setup-note">Claude Chat support is delivered with the Suite Server runtime.</p>}
+    {!ready && ['claude', 'copilot'].includes(info.provider) && <p role="status" className="setup-note">Chat support is delivered with the Suite Server runtime.</p>}
     {pending && pending.kind !== 'install-sdk' && <p className="setup-note">Finish this provider’s current operation before installing chat support.</p>}
     {(pending || receipt) && renderOperation(pending ?? receipt)}
-    {ready && <p className="setup-note">{info.provider === 'copilot' ? 'Copilot SDK is installed and uses your selected profile’s Copilot login.'
-      : 'Chat support is installed. Chat account access is configured separately in your profile.'}</p>}
+    {ready && info.provider !== 'copilot' && <p className="setup-note">Chat support is installed. Chat account access is configured separately in your profile.</p>}
     <Button variant="ghost" size="sm" disabled={disabled || !!pending} onPress={onCheck}><Icon name="refresh-cw" />Check chat support</Button>
   </div>
 }

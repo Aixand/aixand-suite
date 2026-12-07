@@ -1,7 +1,8 @@
 # Choose providers
 
-On **Set up your agents**, select **Codex**, **OpenCode**, **Claude Code**, or a combination, then choose
-**Continue**. You must select at least one provider to continue.
+On **Set up your agents**, select one or more providers, then choose **Continue**.
+Available providers include **Codex**, **OpenCode**, **Claude Code**, **GitHub Copilot**,
+and **Antigravity**.
 
 ![Onboarding preview with Codex and OpenCode checkboxes and Continue](../assets/screenshots/onboarding/choose-providers.png)
 

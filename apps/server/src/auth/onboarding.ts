@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export const ONBOARDING_PROVIDERS = ['codex', 'opencode', 'claude'] as const;
+export const ONBOARDING_PROVIDERS = ['codex', 'opencode', 'claude', 'copilot', 'antigravity'] as const;
 export const onboardingProviderSupported = (value: string) => ONBOARDING_PROVIDERS.some(provider => provider === value);
 
 const provider = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/);

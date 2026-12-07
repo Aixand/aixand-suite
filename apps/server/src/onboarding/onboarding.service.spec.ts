@@ -73,7 +73,7 @@ describe('onboarding coordinator', () => {
   it('rejects a provider outside the beta scope before dispatching setup work', async () => {
     const state = draft([]);
     const { revision, ...progress } = state;
-    const saved = store.saveOnboarding({ ...progress, selected: ['copilot'], current: 'copilot' }, revision)!;
+    const saved = store.saveOnboarding({ ...progress, selected: ['gemini'], current: 'gemini' }, revision)!;
     calls.length = 0;
     await expect(service.complete(request, saved.revision, true)).rejects.toThrow('Choose a supported provider');
     expect(calls).toEqual([]);

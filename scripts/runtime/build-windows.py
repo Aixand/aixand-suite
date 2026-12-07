@@ -307,7 +307,7 @@ def main():
             info = BytesParser().parsebytes(archive.read(next(name for name in archive.namelist() if name.endswith('.dist-info/METADATA'))))
             wheel_paths[info['Name']] = path
     extra = {'aixand-lib-local-runtime': '[websocket]', 'aixand-agent-manager': '[mcp,undercurrent]',
-             'aixand-conversation-manager': '[claude-sdk]',
+             'aixand-conversation-manager': '[claude-sdk,copilot-sdk]',
              'aixand-suite-orchestration-mcp': '[runtime,resources,runner,carrier,connect]'}
 
     def requirements(voice=False):

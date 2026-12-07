@@ -78,10 +78,9 @@ describe('Agent requests', () => {
   });
   it('accepts explicit revisioned Claude SDK authentication without browser credentials or paths', () => {
     const valid = (args: object) => agentsRequestSchema.safeParse({ id, op: 'sdk-auth-configure', args }).success;
-    const args = { provider: 'claude', profile: 'work', method: 'profile-login', expectedRevision: `sha256:${'a'.repeat(64)}` };
+    const args = { provider: 'claude', profile: 'work', method: 'api-key', expectedRevision: `sha256:${'a'.repeat(64)}` };
     expect(valid(args)).toBe(true);
-    expect(valid({ ...args, method: 'api-key' })).toBe(true);
-    for (const extra of [{ provider: 'antigravity' }, { expectedRevision: undefined }, { method: 'automatic' },
+    for (const extra of [{ provider: 'antigravity' }, { expectedRevision: undefined }, { method: 'profile-login' }, { method: 'automatic' },
       { profile: '../other' }, { configDir: '/other-account' }, { token: 'secret' }, { env: { HOME: '/other-account' } }])
       expect(valid({ ...args, ...extra })).toBe(false);
   });

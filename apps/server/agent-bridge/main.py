@@ -14,7 +14,7 @@ from conversation_manager import ConversationError
 from orchestration_mcp.optional import available
 import undercurrent
 from agent_manager.validation import name as profile_name
-from application.onboarding import SUPPORTED_PROVIDERS, claude_sdk_support
+from application.onboarding import SUPPORTED_PROVIDERS, antigravity_acp_support, claude_sdk_support, copilot_sdk_support
 
 MAX_LINE = 1024 * 1024
 conversation_startup_support = getattr(conversation_manager, 'conversation_startup_support', conversation_manager.native_startup_support)
@@ -108,17 +108,26 @@ class Adapter:
                 raise
         return self.runtime
 
-    def backend_catalog(self):
+    def backend_catalog(self, snapshot=None):
         rows = []
+        installations = {row['provider']: row for row in (snapshot or {}).get('providers', [])}
         for provider, backend, label in (("codex", "native-codex", "Codex"), ("opencode", "opencode-native", "OpenCode"),
-                                        ("claude", "claude-sdk", "Claude Agent")):
+                                        ("claude", "claude-sdk", "Claude Agent"), ("copilot", "copilot-sdk", "Copilot SDK"),
+                                        ("antigravity", "antigravity-acp", "Antigravity")):
             support = conversation_startup_support(provider)
-            sdk = claude_sdk_support() if provider == "claude" else None
+            sdk_check = {"claude": claude_sdk_support, "copilot": copilot_sdk_support}.get(provider)
+            sdk = sdk_check() if sdk_check else None
+            antigravity = installations.get(provider, {})
+            acp = None
+            if provider == 'antigravity' and snapshot is not None:
+                acp = antigravity_acp_support(antigravity.get('version')) if antigravity.get('terminalUsable', antigravity.get('usable')) else {
+                    'compatible': False, 'reason': 'Install the official Antigravity CLI on the Server.'}
             rows.append(dict(id=backend, provider=provider, label=label, default=True,
-                available=provider in self.clients and support['supported'] and (sdk is None or sdk['compatible']),
-                controls={'model': True, 'access': provider == 'codex', 'resources': available('prompts') or available('mcps'),
-                          'suiteTools': provider != 'claude', 'legacyMcpSelection': False},
-                reason=self.provider_errors.get(provider) or support['reason'] or (sdk and sdk['reason']),
+                available=provider in self.clients and support['supported'] and (sdk is None or sdk['compatible']) and (acp is None or acp['compatible']),
+                controls={'model': True, 'access': provider == 'codex',
+                          'resources': provider != 'antigravity' and (available('prompts') or available('mcps')),
+                          'suiteTools': provider in ('codex', 'opencode'), 'legacyMcpSelection': False},
+                reason=self.provider_errors.get(provider) or support['reason'] or (sdk and sdk['reason']) or (acp and acp['reason']),
                 **({'modelInput': 'text'} if provider == 'claude' else {})))
         return rows
 
@@ -155,7 +164,7 @@ class Adapter:
         return {"profiles": [profile for row in snapshot['providers'] for profile in row.get('profiles', [])],
                 "auths": [auth for row in snapshot['providers'] for auth in row.get('auths', [])],
                 "capabilities": [row['capability'] for row in snapshot['providers'] if 'capability' in row],
-                "cwd": self.cwd, "backends": self.backend_catalog()}
+                "cwd": self.cwd, "backends": self.backend_catalog(snapshot)}
 
     def require_provider(self, provider):
         if provider not in self.clients:
@@ -256,7 +265,7 @@ class Adapter:
         if op in {'resource-catalog', 'profile-resources-get', 'profile-resources-set', 'launch-preview', 'instruction-defaults-get', 'instruction-defaults-set'}:
             return await self.chat_store().resource_operation(op, args)
         if op == "backend-catalog":
-            return self.backend_catalog()
+            return self.backend_catalog(await self.require_provider('codex').providers())
         if op.startswith("skills-"):
             if self.skills is None:
                 self.skills = sibling("skills").Skills(self)

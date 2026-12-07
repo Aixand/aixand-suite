@@ -1,5 +1,6 @@
 """Native onboarding through real public SDKs with disposable provider executables."""
 import asyncio
+from contextlib import nullcontext
 import importlib.util
 import json
 from pathlib import Path
@@ -102,7 +103,7 @@ class NativeOnboardingTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(ready['ready'], ready)
                 self.assertEqual(ready['verification'], 'verified' if provider == 'codex' else 'unsupported')
         inventory = onboarding.inventory_view(await self.clients['codex'].providers())
-        self.assertEqual([row['provider'] for row in inventory['providers']], ['codex', 'opencode', 'claude'])
+        self.assertEqual([row['provider'] for row in inventory['providers']], ['codex', 'opencode', 'claude', 'copilot', 'antigravity'])
         self.assertTrue(inventory['configured'])
         self.assertTrue(inventory['inventoryComplete'])
         self.assertTrue(all(row['capability']['authMode'] == 'native' for row in inventory['providers']))
@@ -161,6 +162,41 @@ class NativeOnboardingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({row['profile_id'] for row in await client.profiles()},
                          initial_ids | {result['profile']['profile_id']})
         self.assertFalse(onboarding.profile_view(result['profile'], installed=False)['readiness']['ready'])
+
+    async def test_copilot_device_signin_unlocks_chat_on_the_same_profile(self):
+        executable = self.root / 'copilot'
+        executable.write_text('#!' + sys.executable + '\nprint("GitHub Copilot CLI 1.0.105.")\n')
+        executable.chmod(0o700)
+        with self.config.open('a') as stream:
+            stream.write(f'\n[providers.copilot]\nexecutable={json.dumps(str(executable))}\n')
+        client = Client('copilot', config=self.config, root=self.root / 'agents', runtime=object())
+        await onboarding.create_profile(client, {'profile': 'work', 'key': str(uuid.uuid4())})
+        captured = await client.prepare_provider_operation({'kind': 'profile-login', 'profile': 'work', 'method': 'device'})
+        auth = dict(isAuthenticated=False)
+        with (patch.object(onboarding, 'copilot_sdk_support', return_value={'compatible': True}),
+              patch('agent_manager.budgets.transport.rpc', return_value=nullcontext(lambda method: auth)),
+              patch('agent_manager.manager.Manager._invoke_native', return_value=0) as launch):
+            readiness = await onboarding.readiness(client, 'work')
+            self.assertTrue(readiness['terminal']['available'])
+            self.assertFalse(readiness['chat']['ready'])
+            auth.update(isAuthenticated=True, authType='user', login='work')
+            await client.perform_provider_operation(captured)
+            self.assertEqual(launch.call_args.args[1], ['login', '--device-code'])
+            readiness = await onboarding.readiness(client, 'work')
+            self.assertTrue(readiness['terminal']['ready'])
+            self.assertTrue(readiness['chat']['ready'])
+            self.assertEqual(readiness['environment_id'], captured['environment_id'])
+
+    def test_antigravity_keeps_one_connection_and_distinguishes_terminal_from_acp(self):
+        profile = dict(provider='antigravity', profile='default', login={'state': 'signed-in'})
+        inventory = onboarding.inventory_view({'providers': [{'provider': 'antigravity', 'terminalUsable': True,
+            'version': '1.4.12', 'profiles': [profile]}]})
+        current = inventory['providers'][0]['profiles'][0]['readiness']
+        self.assertTrue(current['terminal']['ready'])
+        self.assertEqual(current['chat']['code'], 'upgrade_required')
+        self.assertTrue(onboarding.profile_view(profile, cli_version='1.5.25')['readiness']['chat']['ready'])
+        profile['login'] = {'state': 'signed-out'}
+        self.assertFalse(onboarding.profile_view(profile, cli_version='1.5.25')['readiness']['chat']['ready'])
 
     def test_signed_out_observation_cannot_be_overridden_by_prior_completion(self):
         profile = {'profile_id': 'alias', 'environment_id': 'environment', 'login': {
@@ -243,7 +279,7 @@ class NativeOnboardingTests(unittest.IsolatedAsyncioTestCase):
 
     def test_unsupported_provider_cannot_mark_onboarding_configured(self):
         result = onboarding.inventory_view({'providers': [
-            {'provider': 'copilot', 'configured': True, 'profiles': [{'login': {'state': 'signed-in'}}]}
+            {'provider': 'gemini', 'configured': True, 'profiles': [{'login': {'state': 'signed-in'}}]}
         ], 'configured': True, 'inventoryComplete': True})
         self.assertEqual(result['providers'], [])
         self.assertFalse(result['configured'])

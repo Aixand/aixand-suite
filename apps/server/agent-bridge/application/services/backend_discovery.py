@@ -66,10 +66,11 @@ class Discovery:
         if (provider, backend) not in (
             ("codex", "native-codex"),
             ("opencode", "opencode-native"),
+            ("copilot", "copilot-sdk"),
         ):
             raise OrchestrationError(
                 "unsupported",
-                "Discover native Codex/OpenCode models; inspect conversation settings/commands on the connected session",
+                "This backend has no pre-session model discovery",
             )
         manager = self.adapter.clients[provider].manager
         cwd = getattr(self.adapter, "cwd", str(Path.cwd()))
@@ -128,9 +129,10 @@ class Discovery:
             and time.time() - previous["checkedAt"] < self.max_age
         ):
             return deepcopy(previous)
-        observed = await asyncio.to_thread(
-            manager.models, sample, cwd=cwd, refresh=refresh, cached=False
-        )
+        if provider == "copilot" and (await asyncio.to_thread(manager.login_status, sample)).get("state") != "signed-in":
+            observed = {"status": "error", "error": {"message": "Sign in to the selected Copilot profile."}}
+        else:
+            observed = await asyncio.to_thread(manager.models, sample, cwd=cwd, refresh=refresh, cached=False)
         result = self.catalog(
             context,
             {

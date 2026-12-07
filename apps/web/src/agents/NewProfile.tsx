@@ -12,7 +12,7 @@ type Connection = { id: string; label: string; auth?: string; claudeAccountId?: 
 export function NewProfile({ agents, onClose, navigate }: {
   agents: AgentsModel; onClose: () => void; navigate: (route: string) => void
 }) {
-  const providers = agents.catalog?.capabilities ?? []
+  const providers = (agents.catalog?.capabilities ?? []).filter(row => row.provider !== 'antigravity')
   const [provider, setProvider] = useState(providers[0]?.provider ?? '')
   const capability = providers.find(row => row.provider === provider)
   const nativeClaude = provider === 'claude' && capability?.authMode === 'native'

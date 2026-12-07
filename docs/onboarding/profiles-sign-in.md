@@ -36,6 +36,34 @@ Chat also requires the compatible Claude Agent SDK on the workspace host.
 An assigned key shows that Chat is configured. The first request verifies
 model access and billing.
 
+## GitHub Copilot
+
+Install the official Copilot CLI on the workspace host. Create a profile and use
+**Device code** for a headless Server. Complete GitHub sign-in using the link and
+one-time code shown in the sign-in terminal, then choose **Use this profile**.
+
+| In Suite | Authentication | Runtime |
+| --- | --- | --- |
+| Terminal | Copilot CLI sign-in for the selected profile | Official Copilot CLI |
+| Chat | The same profile's Copilot sign-in and GitHub Copilot entitlement | Copilot SDK and the installed Copilot CLI |
+
+GitHub applies the account's Copilot plan, usage limits, and organization policy.
+If a saved Chat was started with another GitHub account, switch back to that
+account in the original profile before resuming it.
+[GitHub Copilot terms](https://docs.github.com/en/site-policy/github-terms/github-terms-for-additional-products-and-features#github-copilot)
+
+## Antigravity
+
+Install the official Antigravity CLI on the workspace host and choose **Connect
+Antigravity**. Complete Google's sign-in using the link and one-time code shown in
+the sign-in terminal. Suite uses a single connection per workspace host OS user.
+It shares the account, data directory, and keyring with the native Antigravity CLI.
+
+Terminal and Chat display separate readiness. A compatible Antigravity CLI and
+a verified Google sign-in enable Chat through the official ACP server using your
+Antigravity plan and quota. After a Chat worker stops, its saved messages remain
+available in read-only history. [Google Antigravity terms](https://antigravity.google/terms/)
+
 ## Confirm the profile
 
 Review the selected profile and choose **Use this profile**. Repeat for any other
@@ -53,7 +81,7 @@ Next: [Add projects](projects.md).
 
 Create reusable instructions in **Prompts**, then choose a saved prompt under
 **Settings → Agent behavior → Global instructions**. These defaults apply to new
-Codex, OpenCode, and Claude chats using the same Suite state store.
+Codex, OpenCode, Claude, and Copilot chats using the same Suite state store.
 
 In a profile's settings, **Profile instructions** can inherit global instructions,
 append a prompt, replace global instructions, or turn these defaults off. Assignments

@@ -244,6 +244,7 @@ class ExecutionServices:
             options = {}
             if row['provider'] == 'claude':
                 options['resolve_credential'] = self.resolve_claude_credential
+            if row['provider'] in ('claude', 'copilot'):
                 if operation_id:
                     resume_id += ":" + operation_id
             chat = await client.resume_conversation(old, operation_id=resume_id, **options)
@@ -261,7 +262,7 @@ class ExecutionServices:
             self._delegations = Delegations(self)
         return self._delegations
 
-    async def execute(self, name, args, *, enabled_modes=None, claude_credential_id=None):
+    async def execute(self, name, args, *, enabled_modes=None, claude_credential_id=None, copilot_chat=False, antigravity_chat=False):
         from .execution_tools import GROUPS, validate, DELEGATION_NAMES, WORKFLOW_NAMES
 
         specification = next(
@@ -281,6 +282,11 @@ class ExecutionServices:
                     or not self.resolve_claude_credential):
                 raise OrchestrationError("unsupported", "Claude Chat requires workspace credential authorization")
             schema = {**schema, "properties": {**schema["properties"], "provider": {"enum": ["claude"]}}}
+        if copilot_chat or antigravity_chat:
+            provider = "antigravity" if antigravity_chat else "copilot"
+            if name != "start_conversation" or args.get("provider") != provider:
+                raise OrchestrationError("unsupported", "Native provider sign-in applies to interactive Chat")
+            schema = {**schema, "properties": {**schema["properties"], "provider": {"enum": [provider]}}}
         validate(args, schema)
         if claude_credential_id is not None:
             args = {**args, "claude_credential_id": claude_credential_id}

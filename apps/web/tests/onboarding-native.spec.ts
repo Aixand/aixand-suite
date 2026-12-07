@@ -24,14 +24,15 @@ async function signIn(page: Page, profile: string) {
   await expect(page.getByRole('button', { name: 'Continue to projects', exact: true })).toBeEnabled()
 }
 
-test('onboarding offers Codex, OpenCode and Claude Code', async ({ page }) => {
+test('onboarding offers all five supported providers', async ({ page }) => {
   await openSetup(page)
   await expect(page.getByRole('checkbox', { name: 'Codex', exact: true })).toBeVisible()
   await expect(page.getByRole('checkbox', { name: 'OpenCode', exact: true })).toBeVisible()
   await expect(page.getByRole('checkbox', { name: 'Claude Code', exact: true })).toBeVisible()
-  await expect(page.getByRole('region', { name: 'Available agents' }).getByRole('checkbox')).toHaveCount(3)
-  for (const name of ['Antigravity', 'GitHub Copilot', 'Gemini'])
-    await expect(page.getByRole('checkbox', { name, exact: true })).toHaveCount(0)
+  await expect(page.getByRole('checkbox', { name: 'GitHub Copilot', exact: true })).toBeVisible()
+  await expect(page.getByRole('checkbox', { name: 'Antigravity', exact: true })).toBeVisible()
+  await expect(page.getByRole('region', { name: 'Available agents' }).getByRole('checkbox')).toHaveCount(5)
+  await expect(page.getByRole('checkbox', { name: 'Gemini', exact: true })).toHaveCount(0)
 })
 
 test('Codex creates a native profile before sign-in and requires explicit acceptance', async ({ page }) => {
@@ -41,6 +42,33 @@ test('Codex creates a native profile before sign-in and requires explicit accept
   await signIn(page, 'codex-work')
   await page.getByRole('button', { name: 'Continue to projects', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Add your projects', exact: true })).toBeVisible()
+})
+
+test('Copilot onboarding defaults to device sign-in for the selected profile', async ({ page }) => {
+  await openSetup(page)
+  await page.getByRole('checkbox', { name: 'Codex', exact: true }).press('Space')
+  await page.getByRole('checkbox', { name: 'GitHub Copilot', exact: true }).press('Space')
+  await start(page)
+  await page.getByRole('button', { name: 'Install GitHub Copilot', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Install automatically', exact: true }).click()
+  await expect(page.getByText('Open the link shown in the sign-in terminal and enter the one-time code.', { exact: true })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'GitHub Copilot terms' })).toBeVisible()
+  await signIn(page, 'copilot-work')
+})
+
+test('Antigravity onboarding connects the shared native home without creating a named profile', async ({ page }) => {
+  await openSetup(page)
+  await page.getByRole('checkbox', { name: 'Codex', exact: true }).press('Space')
+  await page.getByRole('checkbox', { name: 'Antigravity', exact: true }).press('Space')
+  await start(page)
+  await page.getByRole('button', { name: 'Install Antigravity', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Install automatically', exact: true }).click()
+  await expect(page.getByLabel('Profile name', { exact: true })).toHaveCount(0)
+  await expect(page.getByRole('link', { name: 'Antigravity terms' })).toBeVisible()
+  await page.getByRole('button', { name: 'Connect Antigravity', exact: true }).click()
+  await page.getByRole('button', { name: 'Complete sign-in (preview)', exact: true }).click()
+  await page.getByRole('button', { name: 'Use this profile', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Continue to projects', exact: true })).toBeEnabled()
 })
 
 test('Codex offers browser and device-code sign-in during setup', async ({ page }) => {

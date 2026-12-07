@@ -114,7 +114,7 @@ export type Chat = {
   resourceSnapshotRef?: string
   labels?: Record<string, string>
   id: string
-  provider: 'codex' | 'claude' | 'opencode' | 'antigravity'
+  provider: 'codex' | 'claude' | 'opencode' | 'antigravity' | 'copilot'
   profile: string
   auth: string | null
   model?: string | null

@@ -151,7 +151,7 @@ export function AgentSetupWorkspace({ progress, provider, snapshot, catalog, ope
         <header className="setup-workspace-heading">
           <h2 ref={heading} tabIndex={-1}>{choosing ? 'Choose your agents' : setupName(provider, snapshot)}</h2>
           <div className="setup-workspace-tools">
-            {ready(provider) && !choosing && <DropdownMenu label="More agent options"
+            {provider !== 'antigravity' && ready(provider) && !choosing && <DropdownMenu label="More agent options"
               trigger={<Button variant="ghost" iconOnly aria-label="More agent options" disabled={disabled || !!providerPending || !!draft.extra?.mode || !!firstEditor}><Icon name="ellipsis" /></Button>}
               items={[
                 ...(!account.native ? [{ id: 'account', label: 'Add account', leading: <Icon name="user-round" /> }] : []),

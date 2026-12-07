@@ -34,6 +34,10 @@ export function ProviderSetup({ agents: a, catalog, info, snapshot, refresh, nav
   const key = providerDraftKey(provider, catalog.cwd)
   const [draft, setDraft] = useState(() => {
     const saved = readProviderDraft(key)
+    if (provider === 'antigravity') {
+      const profile = catalog.profiles.find(row => row.provider === provider && row.profile === 'default')
+      return { ...freshProviderDraft(provider, catalog), ...saved, profileName: 'default', nativeProfile: 'default', profileIdentity: profile?.identity }
+    }
     if (forceNew && (!saved || saved.context !== context || initialAuth && saved.auth !== initialAuth && !saved.operationId)) return {
       ...freshProviderDraft(provider, catalog, initialAuth && catalog.auths.some(row => row.provider === provider && row.auth === initialAuth) ? initialAuth : ''),
       context,
@@ -152,13 +156,13 @@ export function ProviderSetup({ agents: a, catalog, info, snapshot, refresh, nav
     </>}
     {overview ? <div className="ws-actions">
       <Button onPress={() => navigate(`agents/profiles?provider=${encodeURIComponent(provider)}`)}>View profiles<Icon name="arrow-right" /></Button>
-      <Button variant="secondary" disabled={disabled} onPress={addProfile}>Add profile</Button>
+      {provider !== 'antigravity' && <Button variant="secondary" disabled={disabled} onPress={addProfile}>Add profile</Button>}
     </div> : ready && selectedProfile ? <>
       <DescriptionList items={[{ id: 'account', label: account.native ? 'Sign-in' : 'Saved login', value: account.native ? 'Provider sign-in' : draft.auth },
         { id: 'profile', label: 'Profile', value: draft.profileName }]} />
       <div className="ws-actions"><Button onPress={() => navigate(profileRoute(selectedProfile.id))}>Open profile<Icon name="arrow-right" /></Button>
         <Button variant="secondary" disabled={disabled} onPress={() => navigate(`${profileRoute(selectedProfile.id)}&launch=1`)}>Start a session</Button>
-        <Button variant="ghost" disabled={disabled} onPress={addProfile}>Add another profile</Button></div>
+        {provider !== 'antigravity' && <Button variant="ghost" disabled={disabled} onPress={addProfile}>Add another profile</Button>}</div>
     </> : <>
       {installed && catalog.profiles.some(row => row.provider === provider && row.profile !== 'default') && <Select label="Use an existing profile" variant="outlined"
         value={matches ? draft.profileName : ''} disabled={disabled || Boolean(account.pending)}
@@ -212,7 +216,8 @@ export function ProviderSetup({ agents: a, catalog, info, snapshot, refresh, nav
                     const identity = await createSetupProfile(a, provider, draft.profileName, undefined, receipt)
                     change({ profileIdentity: identity }); await a.refresh()
                   }
-                  await start('profile-login', { profile: draft.profileName }, { nativeProfile: draft.profileName })
+                  await start('profile-login', { profile: draft.profileName,
+                    method: draft.loginMethod ?? catalog.capabilities.find(row => row.provider === provider)?.defaultLoginMethod }, { nativeProfile: draft.profileName })
                 }),
               }} />
               : <><p className="provider-setup-account-summary">{account.native ? 'Uses this profile’s provider sign-in.' : <>Uses {name} with saved login <strong>{draft.auth}</strong>.</>}</p>

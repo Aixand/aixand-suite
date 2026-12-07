@@ -121,10 +121,12 @@ export function AgentOnboarding({ agents, preview = false, mode, onModeChange, o
   }
   function selectProvider(id: SetupProvider) {
     if (!p) return
+    const existing = id === 'antigravity' ? catalog?.profiles.find(row => row.provider === id && row.profile === 'default') : undefined
+    const selected = existing ? withDraft(p, id, { profileName: 'default', nativeProfile: 'default', profileIdentity: existing.identity }) : p
     // Keep the persisted step format compatible with existing setup progress.
     // Installation, account, and profile now share the same workspace.
-    void act(() => setup.save({ ...p, current: id, step: !providerInstallationReady(snapshot.providers.find(row => row.provider === id))
-      ? 'install' : setupAccount(id, p, catalog, operations).ready ? 'profile' : 'login' }))
+    void act(() => setup.save({ ...selected, current: id, step: !providerInstallationReady(snapshot.providers.find(row => row.provider === id))
+      ? 'install' : setupAccount(id, selected, catalog, operations).ready ? 'profile' : 'login' }))
   }
   async function closeSetup() {
     if (p) await setup.saveCurrent()
@@ -265,12 +267,13 @@ export function AgentOnboarding({ agents, preview = false, mode, onModeChange, o
           }, { auth: draft.loginName })),
           signInNative: () => void act(async () => {
             const key = randomUUID()
+            const profileName = provider === 'antigravity' ? 'default' : draft.profileName
             const profileRequestId = draft.profileRequestId ?? randomUUID()
             const saved = await setup.save(withDraft(p, provider, { profileRequestId, done: false, operationId: key, freeModels: false }))
-            const existing = catalog.profiles.find(row => row.provider === provider && row.profile === draft.profileName)
-            const identity = existing?.identity ?? await setup.createProfile(provider, draft.profileName, undefined, profileRequestId)
-            await setup.save(withDraft(saved, provider, { nativeProfile: draft.profileName, profileIdentity: identity }))
-            await setup.start(provider, 'profile-login', key, { profile: draft.profileName, method: draft.loginMethod ?? catalog.capabilities.find(row => row.provider === provider)?.defaultLoginMethod })
+            const existing = catalog.profiles.find(row => row.provider === provider && row.profile === profileName)
+            const identity = existing?.identity ?? (provider !== 'antigravity' || preview ? await setup.createProfile(provider, profileName, undefined, profileRequestId) : undefined)
+            await setup.save(withDraft(saved, provider, { profileName, nativeProfile: profileName, profileIdentity: identity }))
+            await setup.start(provider, 'profile-login', key, { profile: profileName, method: draft.loginMethod ?? catalog.capabilities.find(row => row.provider === provider)?.defaultLoginMethod })
           }),
           useFreeModels: provider === 'opencode' ? () => void act(async () => {
             if (providerPending || profileNameError) return

@@ -192,7 +192,7 @@ def main():
         run('uv', 'build', '--wheel', '--no-sources', '--python', python, '--out-dir', wheelhouse, project)
     # Exact local distribution versions prevent accidental sibling-package upgrades.
     extra = {'aixand-lib-local-runtime': '[websocket]', 'aixand-agent-manager': '[mcp,undercurrent]',
-        'aixand-conversation-manager': '[claude-sdk]',
+        'aixand-conversation-manager': '[claude-sdk,copilot-sdk]',
         'aixand-suite-orchestration-mcp': '[runtime,resources,runner,carrier,connect]'}
     wheels = {}
     for path in wheelhouse.glob('*.whl'):
