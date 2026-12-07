@@ -79,7 +79,7 @@ async function chat(url, cwd) {
   })
   assert.ok(setup.ok, await setup.text())
   const cookie = setup.headers.getSetCookie()[0].split(';')[0]
-  const { WebSocket } = createRequire(join(suite, 'apps/server/package.json'))('ws')
+  const { WebSocket } = createRequire(join(checkout, 'apps/server/package.json'))('ws')
   const socket = new WebSocket(url.replace('http:', 'ws:') + '/api/agents/ws', { origin, headers: { cookie } })
   const requests = new Map()
   const ready = new Promise((resolveReady, reject) => {
