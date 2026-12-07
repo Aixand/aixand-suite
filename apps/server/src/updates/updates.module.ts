@@ -9,13 +9,16 @@ import { z } from 'zod';
 const execute = promisify(execFile);
 const request = z.discriminatedUnion('action', [
   z.object({ action: z.literal('check') }).strict(),
-  z.object({ action: z.enum(['plan', 'download']), components: z.array(z.enum(['server', 'web', 'vox', 'connect', 'desktop', 'orchestration-mcp', 'runner', 'ir', 'runner-client', 'python-sdk'])).min(1).max(10).refine(ids => new Set(ids).size === ids.length).optional() }).strict(),
+  z.object({ action: z.enum(['plan', 'download']), components: z.array(z.enum(['server', 'web', 'vox', 'connect', 'desktop', 'orchestration-mcp', 'runner', 'ir', 'runner-client', 'python-sdk', 'manager-sdk-runtime'])).min(1).max(11).refine(ids => new Set(ids).size === ids.length).optional() }).strict(),
   z.object({ action: z.literal('settings'), daily: z.boolean().optional(), automaticDownload: z.boolean().optional() }).strict().refine(v => v.daily !== undefined || v.automaticDownload !== undefined),
   z.object({ action: z.literal('install'), confirmed: z.literal(true), revision: z.string().regex(/^[a-f0-9]{64}$/),
     restartConsent: z.literal(true), acceptedLicenses: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(640) }).strict(),
 ]);
 const productIds = ['undercurrent', 'runner', 'carrier', 'agent-manager', 'conversation-manager', 'mcp-manager', 'prompt-manager', 'skill-manager', 'orchestration-mcp'] as const;
 const productRequest = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('restore'), confirmed: z.literal(true), revision: z.string().regex(/^[a-f0-9]{64}$/),
+    restartConsent: z.literal(true), acceptedLicenses: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(288) }).strict(),
+  z.object({ action: z.literal('restore-plan') }).strict(),
   z.object({ action: z.literal('check') }).strict(),
   z.object({ action: z.enum(['plan', 'download']),
     products: z.array(z.enum(productIds)).min(1).max(9).refine(ids => new Set(ids).size === ids.length).optional(),
@@ -61,7 +64,7 @@ export class UpdatesService implements OnModuleInit, OnModuleDestroy {
     if (!value.inventory && value.available === false) return value;
     if (!products) return { ...value, host: { name: hostname() } };
     return { ...value, host: { name: hostname() }, inventory: value.inventory ? { products: Object.fromEntries(Object.entries(value.inventory.products || {}).map(([id, item]: [string, any]) =>
-      [id, { name: item.name, version: item.version, availableVersion: item.availableVersion, scope: item.scope, updatable: item.updatable, reason: item.reason }])) } : undefined,
+      [id, { name: item.name, version: item.version, bundledVersion: item.bundledVersion, canReviewRestore: item.canReviewRestore, availableVersion: item.availableVersion, scope: item.scope, updatable: item.updatable, reason: item.reason }])) } : undefined,
       candidates: Object.fromEntries(Object.entries(value.candidates || {}).map(([id, item]: [string, any]) => [id, { version: item.version, release: item.release, requires: item.requires }])) };
   }
   async plan(application = false, products = false) { return this.call('plan', {}, application, products); }

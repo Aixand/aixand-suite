@@ -135,7 +135,32 @@ test('individual tool updates review companions, shared ownership and explicit i
   await expect.poll(() => requests.find(row => row.action === 'install')).toEqual({ action: 'install', confirmed: true, revision: 'b'.repeat(64), acceptedLicenses: ['c'.repeat(64)], restartConsent: true })
 })
 
-test('tool version review preserves the selected release through download and installation', async ({ page }) => {
+test('embedded manager SDK review is available under installed tools', async ({ page }) => {
+  const sdk = 'manager-sdk-runtime'
+  const requests: unknown[] = []
+  await page.route('**/api/updates/products', route => route.fulfill({ json: { available: false } }))
+  await page.route('**/api/updates', route => {
+    if (route.request().method() === 'POST') {
+      requests.push(route.request().postDataJSON())
+      return route.fulfill({ json: { revision: 'a'.repeat(64), ready: false, requested: [sdk], restartRequired: true,
+        candidates: { [sdk]: { version: '0.1.0-beta.1' }, server: { version: '0.1.0-beta' } },
+        licenses: [], blockers: [], unsupported: [] } })
+    }
+    return route.fulfill({ json: { available: true, phase: 'available', requested: ['web', sdk],
+      candidates: { web: { version: '0.1.0-beta.1' }, [sdk]: { version: '0.1.0-beta.1' } },
+      inventory: { components: { web: { version: '0.1.0-beta' } } } } })
+  })
+  await resetFixture(page, false, 'updates')
+  const installedTools = page.locator('.settings-update-group').filter({
+    has: page.getByRole('heading', { name: 'Installed tool updates', exact: true }),
+  })
+  await expect(installedTools.getByRole('heading', { name: 'Embedded manager SDKs' })).toBeVisible()
+  await installedTools.getByRole('button', { name: 'Review SDK update' }).click()
+  await expect(installedTools.getByText('server: 0.1.0-beta (companion update)')).toBeVisible()
+  expect(requests).toEqual([{ action: 'plan', components: [sdk] }])
+})
+
+test('tool version review preserves the selected release and bundled restore requires restart consent', async ({ page }) => {
   const id = 'agent-manager', older = 'a'.repeat(64), newer = 'b'.repeat(64), revision = 'c'.repeat(64)
   const releases = { [id]: older }
   let installed = '0.1.0-beta', phase = 'available', recoveryRequired = false
@@ -150,6 +175,10 @@ test('tool version review preserves the selected release through download and in
       } })
       if (input.action === 'download') phase = 'downloaded'
       if (input.action === 'install') { installed = '0.1.3-beta.1'; phase = 'completed' }
+      if (input.action === 'restore-plan') return route.fulfill({ json: {
+        candidates: { [id]: { version: '0.1.0-beta' } }, ready: true, blockers: [], licenses: [], restartRequired: true, revision,
+      } })
+      if (input.action === 'restore') { installed = '0.1.0-beta'; phase = 'completed' }
     }
     return route.fulfill({ json: { available: true, phase, recoveryRequired, requested: [id],
       candidates: { [id]: { version: '0.1.4-beta', release: newer } },
@@ -157,7 +186,8 @@ test('tool version review preserves the selected release through download and in
         { version: '0.1.4-beta', release: newer, selectable: true, qualified: true },
         { version: '0.1.3-beta.1', release: older, selectable: true, qualified: true },
       ] },
-      inventory: { products: { [id]: { name: 'Agent Manager', version: installed } } },
+      inventory: { products: { [id]: { name: 'Agent Manager', version: installed, bundledVersion: '0.1.0-beta',
+        canReviewRestore: installed !== '0.1.0-beta' } } },
     } })
   })
   await resetFixture(page, false, 'updates')
@@ -172,10 +202,17 @@ test('tool version review preserves the selected release through download and in
   await page.getByRole('switch', { name: 'I approve the reviewed tool restart impact' }).check()
   await page.getByRole('button', { name: 'Install selected tool updates' }).click()
   await expect(tool.locator('td[data-label="Installed"]')).toContainText('0.1.3-beta.1')
+  expect(requests.at(-1)).toEqual({ action: 'install', confirmed: true, revision, acceptedLicenses: [], restartConsent: true })
+  await page.getByRole('button', { name: 'Review bundled versions' }).click()
+  const restore = page.getByRole('button', { name: 'Restore bundled versions', exact: true })
+  await expect(restore).toBeDisabled()
+  await page.getByRole('switch', { name: 'I approve restarting this workspace' }).check()
+  await restore.click()
+  await expect(tool.locator('td[data-label="Installed"]')).toHaveText('0.1.0-betaBundled 0.1.0-beta')
   expect(requests.filter(input => ['plan', 'download'].includes(String(input.action)))).toEqual([
     { action: 'plan', releases }, { action: 'download', releases }, { action: 'plan', releases },
   ])
-  expect(requests.at(-1)).toEqual({ action: 'install', confirmed: true, revision, acceptedLicenses: [], restartConsent: true })
+  expect(requests.at(-1)).toEqual({ action: 'restore', confirmed: true, revision, acceptedLicenses: [], restartConsent: true })
   recoveryRequired = true
   await expect(page.getByText(/Installation needs recovery/)).toBeVisible()
   await expect(review).toBeDisabled()

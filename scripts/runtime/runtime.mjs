@@ -182,6 +182,8 @@ export function configuration(root = runtimeRoot, input = process.env) {
     WORKFLOW_BRIDGE_PATH: join(selectedServer, 'bin', binary('aixand-workflow-bridge')),
     WORKFLOW_PYTHON_BIN: dirname(pythonPath(join(selectedServer, 'python'))),
   })
+  const managerSdkRuntime = components.paths['manager-sdk-runtime']
+  if (managerSdkRuntime) env.AGENTS_PYTHON = pythonPath(join(managerSdkRuntime, 'python'))
   if (components.paths.vox) env.VOX_PYTHON = pythonPath(join(components.paths.vox, 'python'))
   if (components.paths.web) env.AIXAND_PRODUCTION_WEB_DIST = components.paths.web
   env.AIXAND_CONNECT_COMPANION = components.paths.connect
@@ -542,7 +544,7 @@ export async function doctor(config) {
   if (windows) await mkdir(config.env.TEMP, { recursive: true, mode: 0o700 })
   await initialize(config, false)
   const modules = ['agent_manager', 'mcp_manager', 'prompt_manager', 'skill_manager', 'conversation_manager', 'orchestration_mcp', 'undercurrent', 'carrier', 'aixand', 'runner_client', 'aixand_connect']
-  await run(config, config.tools.python, ['-B', '-c', `import importlib; [importlib.import_module(name) for name in ${JSON.stringify(modules)}]`])
+  await run(config, config.env.AGENTS_PYTHON, ['-B', '-c', `import importlib; [importlib.import_module(name) for name in ${JSON.stringify(modules)}]`])
   await execute(config.env.AGENTS_PYTHON, ['-B', '-c',
     'from main import Adapter; a = Adapter(); a.require_provider("codex"); a.require_provider("opencode"); print("Provider initialization OK")'],
     { cwd: join(config.server, 'agent-bridge'), env: await privateEnvironment(config), timeout: 30_000 })

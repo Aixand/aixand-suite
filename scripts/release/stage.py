@@ -59,21 +59,26 @@ def require_runtime_target(manifest, target):
     require(actual == target, "Runtime target does not match requested target")
 
 
-def stage(root, component, output, *, runtime=None, built=None, target=None, server_source=None):
+def stage(root, component, output, *, runtime=None, built=None, target=None, server_source=None, baseline_runtime=None):
     root, output = Path(root).resolve(), Path(output).absolute()
-    require(component in {"server", "web", "vox", "connect"},
+    require(component in {"server", "web", "vox", "connect", "manager-sdk-runtime"},
             "Use the owning native installer or product engine for this component")
     require(not output.exists(), "Staging requires a fresh output directory")
     require(not output.is_relative_to(root / "apps") and not output.is_relative_to(root / "services"),
             "Keep staging outside source component directories")
     inputs = {}
     runtime_path = None
-    if component in {"server", "vox"}:
+    if component in {"server", "vox", "manager-sdk-runtime"}:
         require(runtime is not None, "Supply --runtime with a verified private runtime")
         runtime_path, manifest = verified_runtime(runtime)
         require(target is not None, "Supply the requested runtime target")
         require_runtime_target(manifest, target)
         inputs["runtime"] = manifest["build"]
+    if component == "manager-sdk-runtime":
+        require(baseline_runtime is not None, "Supply the exact installed baseline with --baseline-runtime")
+        _, baseline = verified_runtime(baseline_runtime)
+        require_runtime_target(baseline, target)
+        inputs["runtime"] = baseline["build"]
     output.mkdir(parents=True, exist_ok=False)
     if component == "web":
         source = Path(built) if built else root / "apps/web/dist"
@@ -99,6 +104,9 @@ def stage(root, component, output, *, runtime=None, built=None, target=None, ser
             binary = name + (".exe" if manifest["platform"] == "windows" else "")
             candidate = Path(built) / binary if built else runtime_path / "bin" / binary
             copy(candidate, output / "bin" / binary)
+    elif component == "manager-sdk-runtime":
+        copy(runtime_path / "python", output / "python")
+        copy(runtime_path / "python-requirements.lock", output / "python-requirements.lock")
     elif component == "vox":
         require((runtime_path / "voice/python").is_dir(), "Selected runtime has no voice environment")
         copy(runtime_path / "voice/python", output / "python")
@@ -131,18 +139,21 @@ def stage(root, component, output, *, runtime=None, built=None, target=None, ser
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT)
-    parser.add_argument("--component", required=True, choices=["server", "web", "vox", "connect"])
+    parser.add_argument("--component", required=True, choices=["server", "web", "vox", "connect", "manager-sdk-runtime"])
     parser.add_argument("--runtime", type=Path)
+    parser.add_argument("--baseline-runtime", type=Path)
+    parser.add_argument("--version")
     parser.add_argument("--built", type=Path)
     parser.add_argument("--stage", type=Path, required=True)
     parser.add_argument("--target", required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--requires", type=Path)
     args = parser.parse_args(argv)
-    inputs = stage(args.root, args.component, args.stage, runtime=args.runtime, built=args.built, target=args.target)
+    inputs = stage(args.root, args.component, args.stage, runtime=args.runtime, built=args.built, target=args.target,
+                   baseline_runtime=args.baseline_runtime)
     requires = json.loads(args.requires.read_text()) if args.requires else {}
     print(json.dumps(package(args.root, args.component, args.stage, args.target, args.output,
-                             requires=requires, inputs=inputs), indent=2))
+                             requires=requires, inputs=inputs, version=args.version), indent=2))
 
 
 if __name__ == "__main__":

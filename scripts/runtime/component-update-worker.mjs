@@ -7,6 +7,7 @@ import { promisify } from 'node:util'
 import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { atomicJson } from './updates.mjs'
+import { processBirth } from './products.mjs'
 import { componentState, saveComponentState, withComponentLock, currentComponentPlan, confirmComponentPlan,
   stageComponentPlan, owningLifecycle, componentDigest, resolveComponentSelection } from './component-updates.mjs'
 
@@ -36,6 +37,7 @@ export async function runComponentWorker(config, job, dependencies = {}) {
     const lifecycle = await owningLifecycle(dependencies)
     try {
       state.workerPid = process.pid
+      state.workerBirth = processBirth(config.root, process.pid)
       await saveComponentState(config, state)
       const plan = await currentComponentPlan(config, state, dependencies)
       must(plan.revision === job.revision, 'Complete component plan changed before worker activation.')

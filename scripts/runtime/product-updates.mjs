@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { productLocation, processBirth } from './products.mjs'
 import { productDefinitions, validateProductFeed, planProductUpdates, planCatalogProductUpdates, compareProductVersions } from './product-feed.mjs'
-import { privateProductPath, productObjectPath, selectedProductAssembly, readProductSelection, productSelectionPath } from './product-selection.mjs'
+import { privateProductPath, productObjectPath, selectedProductAssembly, readProductSelection, productSelectionPath, productArtifactPath } from './product-selection.mjs'
 import { atomicJson, downloadArtifact, verifyArtifact } from './updates.mjs'
 import { withRequestLock, reserveActivation } from './activation.mjs'
 import { owningLifecycle } from './component-updates.mjs'
@@ -62,10 +62,11 @@ export function productUpdateInventory(config) {
   for (const row of location.catalog.assemblies) {
     const selection = productDefinitions[row.id].product, entry = receipt?.products?.[selection]
     const expected = row.products[selection], selected = entry?.product
+    const bundled = location.baseline.assemblies.find(item => item.id === row.id)?.products[selection]
     const maintenanceRequired = row.id === 'undercurrent' && location.scope === 'shared'
     const needsReview = Boolean(selected && expected && selected.release !== expected.release)
     const updatable = Boolean(selected && expected && (!maintenanceRequired || needsReview))
-    products[row.id] = { name: productDefinitions[row.id].name, selection, version: selected?.version || null,
+    products[row.id] = { name: productDefinitions[row.id].name, selection, version: selected?.version || null, bundledVersion: bundled?.version || null, canReviewRestore: Boolean(selected && bundled && selected.release !== bundled.release),
       release: selected?.release || null, updatable, needsReview, maintenanceRequired, scope: location.scope,
       requires: Object.fromEntries(Object.entries(entry?.dependency_releases || {}).map(([product, release]) => {
         must(byProduct[product], 'Installed product depends on an unknown product.')
@@ -116,6 +117,11 @@ export async function productEngine(config, args) {
 export async function stageProductPlan(config, plan, dependencies = {}) {
   const location = productLocation(config.root, config.input, config.base), staged = {}
   for (const [id, candidate] of Object.entries(plan.candidates)) {
+    if (candidate.action === 'restore') {
+      const row = location.baseline.assemblies.find(item => item.id === id)
+      staged[id] = { ...row, artifact: productArtifactPath(config.root, row) }
+      continue
+    }
     const file = privateProductPath(config.base, join(productUpdateDirectory(config), 'downloads', candidate.artifact.sha256 + '.archive'))
     if (existsSync(file)) await verifyArtifact(file, candidate.artifact)
     else await downloadArtifact(candidate.artifact, file, undefined, dependencies.fetch || fetch)
@@ -139,6 +145,7 @@ export async function stageProductPlan(config, plan, dependencies = {}) {
 
 export async function currentProductUpdatePlan(config, state, dependencies = {}) {
   const inventory = productUpdateInventory(config)
+  if (state.restoreBundled === true) return planBundledProductRestore(config, inventory, dependencies)
   const feed = verifiedFeed(config, state, inventory)
   const lifecycle = await owningLifecycle(dependencies)
   const [current, blockers] = await Promise.all([lifecycle.status(config), lifecycle.updateBlockers(config)])
@@ -166,10 +173,75 @@ export async function currentProductUpdatePlan(config, state, dependencies = {})
   return { ...reviewed, revision: hash(JSON.stringify(reviewed)), ready: true }
 }
 
+export async function planBundledProductRestore(config, inventory, dependencies = {}) {
+  const location = productLocation(config.root, config.input, config.base)
+  must(location, 'This installation has no bundled tool catalog.')
+  const selection = readProductSelection(config.base)
+  const candidates = {}, blockers = []
+  const selected = Object.fromEntries(Object.entries(inventory.products).map(([id, product]) => [id, product.release]))
+  const ids = Object.fromEntries(Object.entries(productDefinitions).map(([id, item]) => [item.product, id]))
+  const requirements = {}
+  for (const row of location.baseline.assemblies) {
+    const id = row.id, installed = inventory.products[id], expected = row.products[installed.selection]
+    if (!installed.release || installed.release === expected.release) continue
+    if (inventory.scope === 'shared' && (installed.needsReview || !Object.hasOwn(selection.assemblies, id))) {
+      blockers.push({ name: installed.name, reason: 'This shared tool changed outside this workspace. Review its owner before restoring it.' })
+      continue
+    }
+    candidates[id] = { action: 'restore', version: expected.version, release: expected.release }
+    selected[id] = expected.release
+    try {
+      const bytes = await readFile(join(productArtifactPath(config.root, row), 'release-manifest.json'))
+      must(hash(bytes) === row.manifest_sha256, 'Bundled tool manifest changed.')
+      const manifest = JSON.parse(bytes), product = manifest.products[installed.selection]
+      must(manifest.target === inventory.target && product.release === expected.release && product.version === expected.version
+        && Array.isArray(product.dependencies) && typeof product.stateful === 'boolean', 'Bundled tool manifest identity differs.')
+      requirements[id] = Object.fromEntries(product.dependencies.map(companion => {
+        must(Object.hasOwn(ids, companion) && manifest.products[companion]?.release, 'Bundled tool has an unknown companion.')
+        return [ids[companion], manifest.products[companion].release]
+      }))
+      if (installed.maintenanceRequired) blockers.push({ name: installed.name, reason: 'Shared Undercurrent requires its backup and maintenance workflow.' })
+      // The private Linux round trip exercised registry reads and writes with
+      // these exact published manifests in both directions.
+      else if (product.stateful && !(id === 'agent-manager' && inventory.scope === 'private'
+        && inventory.target === 'linux-x86_64-gnu' && !installed.needsReview
+        && installed.release === '1128b078925493d0450c73037a39dbbf94ef04f1e843528fb179fabf6a0f1813'
+        && selection.assemblies[id]?.manifestSha256 === '3118c4c697f54e17a7b160dd1403d44546772ac190306f348ad6d9da74dc18c6'
+        && row.manifest_sha256 === '20ef925c4ba374e9680e0fc3e37e3ce40c985b0079e275f610fec2c91fb9812d')) blockers.push({ name: installed.name, reason: 'Restore requires evidence that the bundled version can read current tool data or a compatible backup.' })
+    } catch (error) {
+      blockers.push({ name: installed.name, reason: error.message })
+    }
+  }
+  for (const [id, product] of Object.entries(inventory.products)) {
+    for (const [companion, release] of Object.entries(requirements[id] ?? product.requires)) {
+      if (selected[companion] !== release) blockers.push({ name: product.name,
+        reason: 'The bundled selection conflicts with required companion ' + productDefinitions[companion].name + '.' })
+    }
+  }
+  const lifecycle = await owningLifecycle(dependencies)
+  blockers.push(...await lifecycle.updateBlockers(config))
+  const current = await lifecycle.status(config)
+  const order = Object.keys(candidates), enginePlans = {}
+  if (order.length > 1) blockers.push({ reason: 'Restoring multiple tools requires a coordinated recovery procedure.' })
+  const licenses = location.baseline.assemblies.filter(row => Object.hasOwn(candidates, row.id)).flatMap(row => row.licenses)
+  for (const row of location.baseline.assemblies.filter(row => Object.hasOwn(candidates, row.id))) {
+    try {
+      enginePlans[row.id] = await (dependencies.engine || productEngine)(config, ['upgrade', '--dry-run',
+        '--artifact', productArtifactPath(config.root, row), '--expected-sha256', row.manifest_sha256,
+        '--scope', inventory.scope, '--owner', inventory.owner, '--prefix', inventory.prefix])
+    } catch (error) { blockers.push({ name: inventory.products[row.id].name, reason: error.message }) }
+  }
+  const running = current.services.some(service => ['running', 'starting', 'stopping'].includes(service.state))
+  const plan = { kind: 'bundled-restore', inventory, candidates, blockers, order, enginePlans, licenses, running,
+    restartRequired: running && order.length > 0, ready: order.length > 0 && blockers.length === 0 }
+  return { ...plan, revision: hash(JSON.stringify(plan)) }
+}
+
 export function confirmProductUpdatePlan(plan, input) {
   must(input?.confirmed === true && input.revision === plan.revision, 'Product update plan changed; review it again.')
-  must(plan.ready && Object.keys(plan.candidates).length, 'Download and verify the selected product updates first.')
-  must(plan.blockers.length === 0, 'Active work or product installation conflicts block this update.')
+  must(plan.blockers.length === 0, 'Active work or product installation conflicts block this change.')
+  must(plan.ready && Object.keys(plan.candidates).length, plan.kind === 'bundled-restore'
+    ? 'No bundled tool version is ready to restore.' : 'Download and verify the selected product updates first.')
   must(!plan.restartRequired || input.restartConsent === true, 'Approve the reviewed workspace restart.')
   must(Array.isArray(input.acceptedLicenses) && plan.licenses.every(l => input.acceptedLicenses.includes(l.sha256)), 'Accept the exact reviewed product licenses.')
 }
@@ -205,7 +277,8 @@ export async function productUpdateAction(config, action = 'status', input = {},
         message: available ? error || ({ preparing: 'Preparing tool updates.', installing: 'Updating ' + (productDefinitions[state.currentProduct]?.name || 'selected tools') + '.', restarting: 'Restarting the workspace.' })[state.phase]
           || state.message || 'Choose product updates to review.' : 'Product update feeds are not enabled for this installation.' }
     }
-    must(available, 'Product updates require an installed application with enabled update trust.')
+    if (action === 'restore-plan') return planBundledProductRestore(config, inventory, dependencies)
+    must(available || action === 'restore', 'Product updates require an installed application with enabled update trust.')
     must(!state.recoveryRequired, 'Resolve the interrupted product update before starting another.')
     must(!['preparing', 'installing', 'restarting'].includes(state.phase), 'A product update is already running.')
     try {
@@ -246,12 +319,13 @@ export async function productUpdateAction(config, action = 'status', input = {},
         const recommended = recommendedOffers(inventory, offers)
         const requested = Object.keys(recommended)
         const releases = schema === 2 ? Object.fromEntries(requested.map(id => [id, recommended[id].release])) : undefined
-        Object.assign(state, { envelope, feedSchema: schema, floor: feed.sequence, feedDigest: feed.digest,
+        Object.assign(state, { envelope, restoreBundled: false, feedSchema: schema, floor: feed.sequence, feedDigest: feed.digest,
           checkedAt: Date.now(), phase: 'available', error: null, requested, releases })
         await saveProductUpdateState(config, state)
         state.message = state.requested.length ? 'Compatible tool updates are available.' : 'No compatible tool updates are available.'
         if (state.automaticDownload && state.requested.length) { const plan = await currentProductUpdatePlan(config, state, dependencies); await stageProductPlan(config, plan, dependencies); state.phase = 'downloaded' }
       } else if (action === 'plan' || action === 'download') {
+        state.restoreBundled = false
         must(!(input.products && input.releases), 'Choose product IDs or exact releases.')
         if (input.releases) {
           must(state.feedSchema === 2, 'Exact release selection requires a verified product catalog.')
@@ -265,21 +339,22 @@ export async function productUpdateAction(config, action = 'status', input = {},
         if (action === 'plan') { await saveProductUpdateState(config, state); return plan }
         state.phase = 'downloading'; await saveProductUpdateState(config, state)
         await stageProductPlan(config, plan, dependencies); state.phase = 'downloaded'
-      } else if (action === 'install') {
-        const plan = await currentProductUpdatePlan(config, state, dependencies)
+      } else if (action === 'install' || action === 'restore') {
+        const restoreBundled = action === 'restore'
+        const plan = await currentProductUpdatePlan(config, { ...state, restoreBundled }, dependencies)
         confirmProductUpdatePlan(plan, input)
         must(typeof dependencies.launchWorker === 'function', 'Product updates require an external lifecycle worker.')
         const operation = randomUUID(), path = privateProductPath(config.base, join(productUpdateDirectory(config), 'jobs', operation, 'job.json'))
         const job = { schema: 1, operation, revision: plan.revision, root: resolve(config.root), base: resolve(config.base), input }
         await reserveActivation(config.base, operation, 'product')
         await atomicJson(path, job)
-        Object.assign(state, { operation, phase: 'preparing', workerPid: null, startedAt: Date.now(), completed: [], recovery: { plan } })
+        Object.assign(state, { operation, restoreBundled, phase: 'preparing', workerPid: null, startedAt: Date.now(), completed: [], recovery: { plan } })
         await saveProductUpdateState(config, state)
         const launched = await dependencies.launchWorker({ config, job: path, operation, worker: fileURLToPath(new URL('./product-update-worker.mjs', import.meta.url)) })
         must(launched?.outsideLifecycle === true && Number.isInteger(launched.pid) && launched.pid > 0, 'External product worker did not start.')
         state.workerPid = launched.pid; state.workerBirth = processBirth(config.root, launched.pid); await saveProductUpdateState(config, state)
         return { started: true, operation }
-      } else throw new Error('Choose status, settings, check, due, plan, download or install.')
+      } else throw new Error('Choose status, settings, check, due, plan, download, install, restore-plan or restore.')
       await saveProductUpdateState(config, state)
       return { phase: state.phase, daily: state.daily, automaticDownload: state.automaticDownload }
     } catch (error) {

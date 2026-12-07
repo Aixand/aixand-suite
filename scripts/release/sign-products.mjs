@@ -41,8 +41,12 @@ async function prepare(descriptor, privateKeyFile, output, temporary, { python =
       && JSON.stringify(proof.compatibleBuilds) === JSON.stringify(item.compatibleBuilds)
       && proof.checks?.upgrade === true && proof.checks?.restart === true && proof.checks?.dataRetained === true,
     'Product updates require matching native upgrade, restart and data-retention qualification.')
+    if (item.id === 'carrier') {
+      must(proof.checks.httpPlanAndInstall === true && proof.checks.carrierMessagesRetained === true
+        && proof.checks.carrierDelivery === true, 'Carrier qualification must verify retained messages and delivery after restart.')
+    }
     const file = resolve(item.file), sha256 = await digest(file)
-    must(schema === 1 && proof.archiveSha256 === undefined || proof.archiveSha256 === sha256,
+    must(schema === 1 && item.id !== 'carrier' && proof.archiveSha256 === undefined || proof.archiveSha256 === sha256,
       'Qualification does not identify the product archive bytes.')
     const artifact = join(await mkdtemp(join(temporary, item.id + '-')), 'artifacts')
     const { stdout } = await execute(python, ['-I', '-B', join(own, '../runtime/product-update-artifact.py'),

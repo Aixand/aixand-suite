@@ -9,6 +9,7 @@ import { promisify } from 'node:util'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { atomicJson, downloadArtifact, verifyArtifact } from './updates.mjs'
+import { processBirth } from './products.mjs'
 
 const execute = promisify(execFile)
 const must = (ok, message) => { if (!ok) throw new Error(message) }
@@ -30,6 +31,7 @@ export function canonical(value) {
 export const componentDigest = value => sha(canonical(value))
 const owners = {
   server: ['runtime', 'application'], web: ['runtime', 'assets'], vox: ['runtime', 'service'], connect: ['runtime', 'service'],
+  'manager-sdk-runtime': ['runtime', 'library'],
   desktop: ['native-installer', 'application'], 'orchestration-mcp': ['product-engine', 'product'], runner: ['product-engine', 'product'],
   ir: ['consumer-build', 'library'], 'runner-client': ['consumer-build', 'library'], 'python-sdk': ['consumer-build', 'library'],
 }
@@ -44,7 +46,9 @@ export function componentWorkspace(input = process.env) {
 }
 function keys(value, expected) { must(object(value) && Object.keys(value).sort().join() === [...expected].sort().join(), 'Unexpected metadata fields.') }
 function pins(value, inputs = false) { must(object(value) && Object.entries(value).every(([id, release]) => (Object.hasOwn(owners, id) || inputs && id === 'runtime') && hex(release)), 'Dependencies must pin exact component releases.') }
-function roleCheck(id, role) { must(!(role === 'server' && id === 'web') && !(role === 'client' && id === 'server'), 'Component does not belong to this role: ' + id) }
+function roleCheck(id, role) {
+  must(!(role === 'server' && id === 'web') && !(role === 'client' && ['server', 'manager-sdk-runtime'].includes(id)), 'Component does not belong to this role: ' + id)
+}
 function identity(id, item, target, role) {
   must(Object.hasOwn(owners, id) && object(item), 'Unknown component: ' + id)
   must(item.activation === owners[id][0] && (!item.kind || item.kind === owners[id][1]), 'Component activation owner mismatch: ' + id)
@@ -52,6 +56,8 @@ function identity(id, item, target, role) {
   must(hex(item.release) && typeof item.version === 'string' && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.test(item.version) && (!item.version.includes('-') || item.version.slice(item.version.indexOf('-') + 1).split('.').every(part => !/^\d+$/.test(part) || part === '0' || !part.startsWith('0'))), 'Invalid component release identity.')
   pins(item.requires); pins(item.inputs, true)
   must(!Object.hasOwn(item.requires, id), 'A component cannot depend on itself.')
+  if (id === 'manager-sdk-runtime')
+    must(hex(item.inputs.runtime) && hex(item.requires.server), 'Manager SDK runtime must pin the application build and Server component release.')
   roleCheck(id, role)
 }
 function secureUrl(value, origin) {
@@ -164,6 +170,12 @@ export function resolveComponentSelection(root, base, { verifyPayloads = false }
     const { release, source, ...body } = m
     must(componentDigest(body) === release, 'Selected component identity changed.')
     identity(id, m, baseline.target, baseline.role)
+    if (id === 'manager-sdk-runtime') {
+      const interpreter = baseline.target.startsWith('windows-') ? 'python/python.exe' : 'python/bin/python3'
+      must(Object.hasOwn(m.files, interpreter) && Object.hasOwn(m.files, 'python-requirements.lock')
+        && Object.keys(m.files).every(name => name.startsWith('python/') || name === 'python-requirements.lock' || name === 'LICENSE'),
+      'Manager SDK runtime must contain a complete Python environment and dependency inventory.')
+    }
     must(m.activation === 'runtime', 'Selection cannot overlay this activation owner: ' + id)
     const expected = join(resolve(base), 'software/components/objects', id, release, 'payload')
     must(item.path === expected, 'Unexpected component object path.')
@@ -213,9 +225,18 @@ export async function withComponentLock(config, callback) {
 }
 export function componentState(config) {
   const state = readJson(locations(config).state, { schema: 1, daily: true, automaticDownload: false, phase: 'idle', floor: 0 })
-  const observed = { phase: state.phase, operation: state.operation, workerPid: state.workerPid }
+  const observed = { phase: state.phase, operation: state.operation, workerPid: state.workerPid, workerBirth: state.workerBirth }
   if (['preparing', 'installing'].includes(state.phase) && state.workerPid) {
-    try { process.kill(state.workerPid, 0) } catch (e) { if (e.code === 'ESRCH') { state.phase = 'failed'; state.recoveryRequired = true; state.error = 'Component activation interrupted; inspect recovery before retrying.' } }
+    try {
+      process.kill(state.workerPid, 0)
+      if (Object.hasOwn(state, 'workerBirth'))
+        must(state.workerBirth && state.workerBirth === processBirth(config.root, state.workerPid), 'Component worker identity changed.')
+    } catch (error) {
+      if (error.code === 'ESRCH' || error.message === 'Component worker identity changed.') {
+        state.phase = 'failed'; state.recoveryRequired = true
+        state.error = 'Component activation interrupted; inspect recovery before retrying.'
+      }
+    }
   } else if (state.phase === 'preparing' && Date.now() - state.startedAt > 120000) {
     state.phase = 'failed'; state.recoveryRequired = true; state.error = 'Component worker did not start; inspect recovery before retrying.'
   }
@@ -233,6 +254,13 @@ export async function saveComponentState(config, state) {
   await atomicJson(locations(config).state, state)
 }
 function trustAt(config) { return readJson(join(config.root, 'update-config.json'), { enabled: false }) }
+function sdkOfferForBuild(config, candidates) {
+  const sdk = candidates['manager-sdk-runtime']
+  if (!sdk || sdk.inputs.runtime === readJson(join(config.root, 'manifest.json'), {}).build) return candidates
+  const visible = { ...candidates }
+  delete visible['manager-sdk-runtime']
+  return visible
+}
 function feedAt(config, state) {
   const inventory = resolveComponentSelection(config.root, config.base)
   return validateComponentFeed(state.envelope, trustAt(config), { role: inventory.role, target: inventory.target, floor: state.floor, previousDigest: state.feedDigest })
@@ -274,7 +302,9 @@ export async function verifyComponentArchive(config, id, candidate, file, extrac
 }
 export async function stageComponentPlan(config, plan, dependencies = {}) {
   const { directory } = locations(config), staged = {}
+  const runtime = readJson(join(config.root, 'manifest.json'), {})
   for (const [id, candidate] of Object.entries(plan.candidates)) {
+    must(!candidate.inputs.runtime || candidate.inputs.runtime === runtime.build, 'Component requires a different application runtime.')
     const file = safePath(config.base, join(directory, 'downloads', candidate.artifact.sha256 + '.tar.gz'))
     if (existsSync(file)) await verifyArtifact(file, candidate.artifact)
     else await downloadArtifact(candidate.artifact, file, undefined, dependencies.fetch || fetch)
@@ -301,13 +331,16 @@ export async function stageComponentPlan(config, plan, dependencies = {}) {
 export async function componentUpdateAction(config, action, input = {}, dependencies = {}) {
   if (action === 'status') {
     const state = componentState(config), inventory = resolveComponentSelection(config.root, config.base)
-    const { envelope, recovery, workerPid, ...publicState } = state
+    const { envelope, recovery, workerPid, workerBirth, ...publicState } = state
     const visible = { schema: inventory.schema, role: inventory.role, target: inventory.target,
       components: Object.fromEntries(Object.entries(inventory.components).map(([id, value]) => [id, {
         version: value.version, release: value.release, activation: value.activation, requires: value.requires,
       }])) }
     let candidates = {}, feedError
-    try { if (state.envelope) candidates = feedAt(config, state).components } catch (error) { feedError = error.message }
+    try { if (state.envelope) candidates = sdkOfferForBuild(config, feedAt(config, state).components) } catch (error) { feedError = error.message }
+    if (candidates['manager-sdk-runtime'] && candidates['manager-sdk-runtime'].release === inventory.components['manager-sdk-runtime']?.release) {
+      candidates = { ...candidates }; delete candidates['manager-sdk-runtime']
+    }
     return { ...publicState, available: Boolean(inventory.role && trustAt(config).enabled), inventory: visible,
       candidates, updateAvailable: Object.entries(candidates).some(([id, value]) => inventory.components[id]?.release !== value.release),
       error: feedError || state.error,
@@ -333,7 +366,10 @@ export async function componentUpdateAction(config, action, input = {}, dependen
         for await (const block of response.body) { length += block.length; must(length <= 1500000, 'Component feed envelope exceeds bound.'); blocks.push(block) }
         const envelope = JSON.parse(Buffer.concat(blocks).toString('utf8'))
         const feed = validateComponentFeed(envelope, trust, { role: inventory.role, target: inventory.target, floor: state.floor, previousDigest: state.feedDigest, now })
-        Object.assign(state, { envelope, floor: feed.sequence, feedDigest: feed.digest, checkedAt: now, requested: Object.keys(feed.components), phase: 'available', error: null })
+        Object.assign(state, { envelope, floor: feed.sequence, feedDigest: feed.digest, checkedAt: now,
+          requested: Object.keys(sdkOfferForBuild(config, feed.components)).filter(id =>
+            id !== 'manager-sdk-runtime' || inventory.components[id]?.release !== feed.components[id].release),
+          phase: 'available', error: null })
         await saveComponentState(config, state)
         if (state.automaticDownload && state.requested.length) { await stageComponentPlan(config, planComponents(inventory, feed, state.requested), dependencies); state.phase = 'downloaded' }
       } else if (action === 'plan') {
@@ -353,11 +389,11 @@ export async function componentUpdateAction(config, action, input = {}, dependen
         await reserveActivation(config.base, operation, 'component')
         const path = safePath(config.base, join(locations(config).directory, 'jobs', operation, 'job.json'))
         await atomicJson(path, job)
-        Object.assign(state, { phase: 'preparing', operation, workerPid: null, startedAt: Date.now(), recovery: { selection: readJson(locations(config).selection, null), plan } })
+        Object.assign(state, { phase: 'preparing', operation, workerPid: null, workerBirth: null, startedAt: Date.now(), recovery: { selection: readJson(locations(config).selection, null), plan } })
         await saveComponentState(config, state)
         const result = await dependencies.launchWorker({ config, job: path, operation, worker: fileURLToPath(new URL('./component-update-worker.mjs', import.meta.url)) })
         must(result?.outsideLifecycle === true && Number.isInteger(result.pid) && result.pid > 0, 'Launch adapter must attest an external owning-lifecycle worker.')
-        state.workerPid = result.pid; await saveComponentState(config, state)
+        state.workerPid = result.pid; state.workerBirth = processBirth(config.root, result.pid); await saveComponentState(config, state)
         return { started: true, operation }
       } else throw new Error('Choose status, settings, check, due, plan, download or install.')
       await saveComponentState(config, state)

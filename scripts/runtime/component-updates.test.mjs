@@ -57,6 +57,19 @@ test('exact dependency closure includes dependencies and installed consumer comp
   assert.deepEqual(native.unsupported.map(i => i.action).sort(), ['consumer rebuild required', 'native-installer action required', 'product-engine action required'])
 })
 
+test('manager SDK environments require exact application and Server pins', () => {
+  const server = candidate('server')
+  const sdk = { ...candidate('manager-sdk-runtime'), kind: 'library' }
+  const inventory = { components: { server } }
+  assert.throws(() => validate(feed({ 'manager-sdk-runtime': sdk })), /must pin/)
+  sdk.inputs.runtime = 'b'.repeat(64)
+  sdk.requires.server = server.release
+  const signedFeed = validate(feed({ 'manager-sdk-runtime': sdk }))
+  assert.deepEqual(Object.keys(planComponents(inventory, signedFeed).candidates), ['manager-sdk-runtime'])
+  assert.throws(() => planComponents({ components: {} }, signedFeed), /No exact companion/)
+  assert.throws(() => validate(feed({ 'manager-sdk-runtime': sdk }, { role: 'client' }), { role: 'client' }), /does not belong/)
+})
+
 async function fixture(t, { automaticDownload = false, multiple = false } = {}) {
   const home = await mkdtemp(join(tmpdir(), 'suite-components-'))
   t.after(() => rm(home, { recursive: true, force: true }))
@@ -122,6 +135,14 @@ test('a component helper completing during its PID check remains completed', asy
   })
   const actual = componentState(f.config)
   assert.equal(actual.phase, 'completed'); assert.notEqual(actual.recoveryRequired, true)
+})
+
+test('a live process reusing the component worker PID requires recovery', async t => {
+  const f = await fixture(t)
+  await saveComponentState(f.config, { ...componentState(f.config), phase: 'installing',
+    workerPid: process.pid, workerBirth: 'old-process' })
+  assert.equal(componentState(f.config).phase, 'failed')
+  assert.equal(componentState(f.config).recoveryRequired, true)
 })
 
 test('external component worker waits for its launching request to release the lock', async t => {
@@ -205,6 +226,33 @@ test('archive tampering and installed payload mutation fail closed', async t => 
   await assert.rejects(start(startup), /payload changed/)
   assert.equal(f.counts().starts, 0)
   assert.equal(plan.candidates.web.release, f.item.release)
+})
+
+test('an installed manager SDK environment changes the bridge interpreter', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'suite-manager-runtime-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const root = join(home, 'application'), base = join(home, 'workspace')
+  const server = candidate('server'), build = 'b'.repeat(64)
+  await mkdir(root)
+  await mkdir(join(base, 'config'), { recursive: true })
+  await writeFile(join(root, 'manifest.json'), JSON.stringify({ build }))
+  await writeFile(join(root, 'components.json'), JSON.stringify({ schema: 1, role: 'server', target, components: { server } }))
+  const files = { 'python/bin/python3': 'test interpreter', 'python-requirements.lock': 'aixand-agent-manager==0.1.0b1\n' }
+  const body = { schema: 1, component: 'manager-sdk-runtime', version: '0.1.0-beta.1', target, kind: 'library', activation: 'runtime',
+    requires: { server: server.release }, inputs: { runtime: build }, files: Object.fromEntries(
+      Object.entries(files).map(([name, text]) => [name, { sha256: digest(text), size: Buffer.byteLength(text), executable: false }])) }
+  const manifest = { ...body, release: componentDigest(body), source: { revision: 'c'.repeat(40), dirty: false } }
+  const path = join(base, 'software/components/objects', manifest.component, manifest.release, 'payload')
+  await mkdir(join(path, 'python/bin'), { recursive: true })
+  for (const [name, text] of Object.entries(files)) await writeFile(join(path, name), text, { mode: 0o644 })
+  await writeFile(join(base, 'config/component-selection.json'), JSON.stringify({ schema: 1, components: { [manifest.component]: { path, manifest } } }))
+  const input = { HOME: home, AIXAND_LOCAL_HOME: base }
+  const config = configuration(root, input)
+  const interpreter = process.platform === 'win32' ? 'python.exe' : 'bin/python3'
+  assert.equal(config.env.AGENTS_PYTHON, join(path, 'python', interpreter))
+  assert.equal(config.env.CARRIER_PYTHON, join(root, 'python', interpreter))
+  await writeFile(join(root, 'manifest.json'), JSON.stringify({ build: 'd'.repeat(64) }))
+  assert.throws(() => configuration(root, input), /different application runtime/)
 })
 
 test('interrupted download resumes bounded artifact and unsafe archive is rejected', async t => {

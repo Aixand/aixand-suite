@@ -73,6 +73,14 @@ def validate_manifest(manifest):
             and type(source["dirty"]) is bool, "Invalid source provenance")
     files = manifest["files"]
     require(isinstance(files, dict) and 0 < len(files) <= MAX_FILES, "Invalid payload inventory")
+    if manifest["component"] == "manager-sdk-runtime":
+        interpreter = "python/python.exe" if manifest["target"].startswith("windows-") else "python/bin/python3"
+        require(manifest["kind"] == "library" and manifest["activation"] == "runtime"
+                and "runtime" in manifest["inputs"] and "server" in manifest["requires"],
+                "Manager SDK runtime must pin the application build and Server component release")
+        require(interpreter in files and "python-requirements.lock" in files
+                and all(name.startswith("python/") or name in {"python-requirements.lock", "LICENSE"} for name in files),
+                "Manager SDK runtime must contain a complete Python environment and dependency inventory")
     folded = {}
     total = 0
     for name, record in files.items():
@@ -87,7 +95,7 @@ def validate_manifest(manifest):
         previous = folded.get(name.casefold())
         require(previous is None or (
             manifest["target"].startswith("linux-")
-            and manifest["component"] in {"server", "vox"}
+            and manifest["component"] in {"server", "vox", "manager-sdk-runtime"}
             and name.startswith("python/share/terminfo/")
             and not record["executable"] and not previous["executable"]), "Case-colliding payload paths")
         folded[name.casefold()] = record
@@ -102,11 +110,18 @@ def validate_manifest(manifest):
     return manifest
 
 
-def package(root, component, payload, target, output, *, requires=None, inputs=None, source=None):
+def package(root, component, payload, target, output, *, requires=None, inputs=None, source=None, version=None):
     catalog = load_catalog(root)
-    require(component in catalog["components"], "Unknown component")
+    if component == "manager-sdk-runtime":
+        require(version is not None, "Supply the manager SDK environment version")
+        version = normalize_version(version)
+        item = {"kind": "library", "activation": "runtime"}
+    else:
+        require(component in catalog["components"], "Unknown component")
+        require(version is None, "Use the catalog component's declared version")
+        item = catalog["components"][component]
+        version = inventory(root, catalog)[component]["version"]
     require(target in TARGETS, "Unsupported component target")
-    item = catalog["components"][component]
     payload, output = Path(payload).resolve(), Path(output).absolute()
     require(payload.is_dir() and not output.is_relative_to(payload), "Output must be outside the payload")
     files = {}
@@ -118,7 +133,7 @@ def package(root, component, payload, target, output, *, requires=None, inputs=N
         name = portable(path.relative_to(payload).as_posix())
         files[name] = {"sha256": digest_file(path), "size": path.stat().st_size,
                        "executable": bool(path.stat().st_mode & 0o111)}
-    manifest = {"schema": 1, "component": component, "version": inventory(root, catalog)[component]["version"],
+    manifest = {"schema": 1, "component": component, "version": version,
                 "target": target, "kind": item["kind"], "activation": item["activation"],
                 "requires": identities(requires or {}), "inputs": identities(inputs or {}),
                 "source": source or source_identity(root), "files": files}

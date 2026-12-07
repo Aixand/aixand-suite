@@ -12,6 +12,34 @@ import stage
 
 
 class StagingTests(unittest.TestCase):
+    def test_manager_sdk_runtime_stages_rebuilt_environment_for_installed_base(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            runtime, baseline = root / 'rebuilt', root / 'baseline'
+            (root / 'LICENSE').write_text('licence')
+            (runtime / 'python/bin').mkdir(parents=True)
+            (runtime / 'python/bin/python3').write_bytes(b'candidate interpreter')
+            (runtime / 'python-requirements.lock').write_text('aixand-agent-manager==0.1.0b1\n')
+            for path, build in ((runtime, 'a' * 64), (baseline, 'b' * 64)):
+                path.mkdir(exist_ok=True)
+                (path / 'manifest.json').write_text(json.dumps({
+                    'build': build, 'platform': 'linux', 'architecture': 'x86_64',
+                }))
+                (path / 'SHA256SUMS').write_text('\n'.join(
+                    f'{stage.digest_file(file)}  {file.relative_to(path).as_posix()}'
+                    for file in path.rglob('*') if file.is_file() and file.name not in {'manifest.json', 'SHA256SUMS'}
+                ) or f'{stage.digest_file(path / "manifest.json")}  manifest.json')
+            payload = root / 'payload'
+            inputs = stage.stage(ROOT, 'manager-sdk-runtime', payload, runtime=runtime,
+                                 baseline_runtime=baseline, target='linux-x86_64-gnu')
+            self.assertEqual(inputs, {'runtime': 'b' * 64})
+            self.assertEqual((payload / 'python/bin/python3').read_bytes(), b'candidate interpreter')
+            self.assertEqual((payload / 'python-requirements.lock').read_text(), 'aixand-agent-manager==0.1.0b1\n')
+            artifact = root / 'manager-sdk.tar.gz'
+            stage.package(ROOT, 'manager-sdk-runtime', payload, 'linux-x86_64-gnu', artifact,
+                          version='0.1.0-beta.1', inputs=inputs, requires={'server': 'c' * 64},
+                          source={'revision': 'd' * 40, 'dirty': False})
+
     def test_vox_reuses_interpreter_but_installs_new_wheel_without_resolving_dependencies(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

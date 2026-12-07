@@ -27,6 +27,8 @@ def prepare(descriptor, inputs, output):
     elif 'components' in descriptor:
         for item in descriptor['components']:
             item['file'] = str(authenticated(item['file']))
+            if item['id'] == 'manager-sdk-runtime':
+                item['qualification'] = str(authenticated(item['qualification']))
     else:
         for index, item in enumerate(descriptor['artifacts']):
             item['file'] = str(authenticated(item['file']))

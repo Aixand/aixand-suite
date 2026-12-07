@@ -34,6 +34,16 @@ export async function prepareComponentFeed(descriptor, privateKeyFile, output, {
     const file = resolve(item.file)
     const { stdout } = await execute(python, ['-B', join(own, 'artifacts.py'), 'verify', '--artifact', file, '--component', item.id, '--target', descriptor.target], { maxBuffer: 32 * 1024 * 1024 })
     const manifest = JSON.parse(stdout), sha256 = await fileHash(file)
+    if (item.id === 'manager-sdk-runtime') {
+      require(item.qualification, 'Supply native Server qualification for the manager SDK runtime.')
+      const proof = JSON.parse(await readFile(resolve(item.qualification), 'utf8'))
+      require(proof.schema === 1 && proof.kind === 'manager-sdk-runtime-qualification' && proof.verified === true
+        && proof.role === descriptor.role && proof.target === manifest.target
+        && proof.build === manifest.inputs.runtime && proof.serverRelease === manifest.requires.server
+        && proof.release === manifest.release && proof.archiveSha256 === sha256
+        && proof.checks?.bridgeImports === true && proof.checks?.retainedData === true && proof.checks?.restart === true,
+      'Manager SDK runtime qualification must match the archive, application build, and Server component.')
+    }
     const object = `${item.id}/${manifest.version}/${manifest.release}-${sha256}.tar.gz`
     const licenses = []
     for (const license of item.licenses || []) {
