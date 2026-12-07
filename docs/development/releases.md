@@ -4,6 +4,11 @@ Registry packages, native runtime compositions and signed delivery have separate
 owners and qualification steps. Choose the procedure for the artifact you are
 preparing; local build success is not release or native-installation qualification.
 
+## Branching and milestone versions
+
+See [Branching, versioning, and releases](branching-and-releases.md) for the
+branch naming and release gates.
+
 ## Distribution ownership
 
 | Component | Registry | Installed Suite delivery |
