@@ -14,6 +14,17 @@ differ; release entries identify the affected components.
 - Separates update-feed revisions from compiled package sequences so renewing
   signed metadata does not reinstall unchanged applications.
 
+## 0.3.0-alpha.1 (private candidate)
+
+- Adds paired-device management and remote Codex Chat with Agent Manager
+  profiles on the receiver.
+- Preserves pairing, profile identity, conversation history, and pending
+  approvals across a receiver restart or side-by-side Connect upgrade.
+- Includes Connect 0.1.0-alpha.3 downloads for Linux x86-64, Apple silicon, and
+  Windows x86-64 from Devices settings. NetBird peer discovery requires a
+  service-user token. Remote file transfers and project orchestration remain
+  outside this candidate's scope.
+
 ## 0.1.0-alpha.2
 
 - Updates vulnerable JavaScript dependencies, Python build tools, and SDK

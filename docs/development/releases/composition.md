@@ -66,6 +66,22 @@ match the composition version. The output remains unqualified until native
 installation checks pass. Runtime selection is quiesced at installation time by
 the existing updater; composition preparation never changes an installed app.
 
+### Include managed Connect downloads
+
+Place the reviewed Linux x86-64, macOS arm64, and Windows x86-64 archives
+together with their `SHA256SUMS`, then stage Connect with the current checkout.
+The stager checks each archive's hash, target, and Connect version.
+
+```sh
+python3 -B scripts/release/stage.py --component connect --target linux-x86_64-gnu \
+  --connect-bundles build/connect-reviewed --stage build/connect-stage \
+  --output build/connect-component.tar.gz
+```
+
+Pin that Connect component in the composition lock. The three downloads travel
+with the component and appear in **Settings → Devices → Add device →
+Companion setup** on the installed Suite host.
+
 **Assemble pinned product composition** reads a committed
 `release/compositions/*.json` recipe. It has `{schema: 1, runtime, composition}`.
 `runtime` holds the exact GitHub runtime archive `url` and `sha256`.

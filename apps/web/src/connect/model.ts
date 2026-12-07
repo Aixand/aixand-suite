@@ -4,11 +4,14 @@ export type DeviceProfileSelection = { mode: 'auto' | 'direct' } | { mode: 'spec
 export type Device = {
   id: string; peerId: string; name: string; ip: string; port: number; os: string
   receiveDir: string | null; paired: boolean; online: boolean
-  status: 'ready' | 'offline' | 'unreachable' | 'pairing-required'; error?: string | null
-  capabilities?: { files: boolean; codex: boolean; projectSnapshots?: boolean; managerDiscovery?: boolean }
+  status: 'ready' | 'offline' | 'unreachable' | 'pairing-required' | 'revocation-pending'; error?: string | null
+  capabilities?: { files: boolean; codex: boolean; projectSnapshots?: boolean; managerDiscovery?: boolean; managedChat?: boolean }
 }
 export type Peer = { id: string; name: string; ip: string; os: string; connected: boolean }
-export type ConnectStatus = { configured: boolean; apiUrl: string; devices?: Device[] }
+export type ConnectStatus = {
+  configured: boolean; apiUrl: string; devices?: Device[]
+  inventoryError?: string | null; remoteOperationsAvailable?: boolean; managedChatAvailable?: boolean
+}
 export type Transfer = {
   id: string; chatId: string; sourceTurnId?: string | null; sourceCallId?: string | null
   deviceId: string; device: string; source: string; name: string; size: number; bytesSent: number

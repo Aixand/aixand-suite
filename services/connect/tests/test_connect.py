@@ -16,7 +16,7 @@ from urllib.parse import quote
 import uuid
 
 from aixand_connect.companion import Receiver, Server
-from aixand_connect.protocol import ConnectError, address, filename, request, response_json
+from aixand_connect.protocol import ConnectError, ConnectHTTPError, address, filename, request, response_json
 from aixand_connect.service import Connect, netbird_peers
 
 
@@ -62,6 +62,25 @@ class ReceiverTests(unittest.TestCase):
         with self.assertRaises(ConnectError):
             request('127.0.0.1', self.port, code, 'POST', '/v1/pair', {'token': secrets.token_urlsafe(32)})
         self.assertTrue(self.receiver.authorized(self.token))
+
+    def test_revoke_is_pinned_and_replay_cannot_disconnect_a_new_pairing(self):
+        def revoke(token, instance):
+            return request('127.0.0.1', self.port, token, 'DELETE', '/v1/pair', {'instanceId': instance})
+
+        with self.assertRaisesRegex(ConnectHTTPError, 'identity'):
+            revoke(self.token, str(uuid.uuid4()))
+        self.assertTrue(self.receiver.authorized(self.token))
+        with self.assertRaisesRegex(ConnectHTTPError, 'authentication'):
+            revoke(secrets.token_urlsafe(32), self.receiver.instance)
+        receipt = revoke(self.token, self.receiver.instance)
+        self.assertEqual(receipt, {'instanceId': self.receiver.instance, 'revoked': True})
+        with self.assertRaises(ConnectHTTPError) as error:
+            request('127.0.0.1', self.port, self.token, 'GET', '/v1/info')
+        self.assertEqual(error.exception.status, 401)
+        fresh = secrets.token_urlsafe(32)
+        request('127.0.0.1', self.port, self.receiver.pairing_code(), 'POST', '/v1/pair', {'token': fresh})
+        self.assertEqual(revoke(self.token, self.receiver.instance), receipt)
+        self.assertTrue(self.receiver.authorized(fresh))
 
     def test_verified_unicode_and_empty_files_and_no_overwrite(self):
         for name, data in [('hello 世界.txt', b'content\x00\xff' * 100000), ('empty.txt', b'')]:
@@ -218,6 +237,53 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         duplicate = await self.send(device, turn='turn-2')
         self.assertEqual(duplicate['status'], 'failed', duplicate)
         self.assertIn('already exists', duplicate['error'])
+
+    async def test_lost_revocation_receipt_is_retriable_and_local_forget_cannot_bypass_it(self):
+        device_id = (await self.pair())['id']
+        original = self.service.device(device_id)
+        with self.assertRaisesRegex(ConnectError, 'Revoke access'):
+            await self.service.execute('connect-forget', {'deviceId': device_id})
+
+        def lose_receipt(*args, **kwargs):
+            request(*args, **kwargs)
+            if args[3] == 'DELETE':
+                raise OSError('Lost response')
+        with patch('aixand_connect.service.request', side_effect=lose_receipt):
+            with self.assertRaisesRegex(ConnectError, 'unconfirmed'):
+                await self.service.execute('connect-revoke', {'deviceId': device_id})
+        self.assertFalse(self.fixture.receiver.authorized(original['token']))
+        self.assertEqual((await self.service.listing())['devices'][0]['status'], 'revocation-pending')
+
+        restarted = Connect(self.db, self.events.append, lambda _: self.chat,
+                            peers_fetch=lambda *_: self.peers, allow_loopback=True)
+        try:
+            confirmed = await restarted.execute('connect-revoke', {'deviceId': device_id})
+            self.assertEqual(confirmed, {'deviceId': device_id, 'revoked': True})
+            self.assertEqual(await restarted.execute('connect-revoke', {'deviceId': device_id}), confirmed)
+            self.assertEqual((await restarted.listing())['devices'], [])
+            rows = self.db.execute('SELECT id FROM connect_revocations').fetchall()
+            self.assertEqual(rows, [(device_id,)])
+        finally:
+            await restarted.close()
+
+    async def test_offline_revocation_leaves_the_device_registered(self):
+        device = await self.pair()
+        self.peers[0]['connected'] = False
+        with self.assertRaisesRegex(ConnectError, 'saved NetBird address'):
+            await self.service.execute('connect-revoke', {'deviceId': device['id']})
+        self.assertEqual((await self.service.listing())['devices'][0]['status'], 'offline')
+        self.assertTrue(self.fixture.receiver.authorized(self.service.device(device['id'])['token']))
+
+    async def test_failed_repair_keeps_the_active_pairing(self):
+        device = await self.pair()
+        token = self.service.device(device['id'])['token']
+        with self.assertRaisesRegex(ConnectError, 'Could not pair'):
+            await self.service.pair({'key': str(uuid.uuid4()), 'peerId': 'peer-one', 'name': 'Changed name',
+                                     'port': self.fixture.port, 'code': secrets.token_urlsafe(32)})
+        observed, = (await self.service.listing())['devices']
+        self.assertEqual((observed['status'], observed['name']), ('ready', device['name']))
+        await self.service.execute('connect-revoke', {'deviceId': device['id']})
+        self.assertFalse(self.fixture.receiver.authorized(token))
 
     async def test_no_project_path_escape_symlink_or_special_file(self):
         device = await self.pair()

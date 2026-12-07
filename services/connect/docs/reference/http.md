@@ -1,10 +1,11 @@
 # Transport and message contracts
 
-The companion serves protocol 1 JSON control requests and fixed-length binary uploads. All operations except pairing require the saved bearer credential. Operation path IDs use canonical lowercase UUID strings, checked by parsing and exact string comparison.
+The companion serves protocol 1 JSON control requests and fixed-length binary uploads. Pairing uses a one-time code. Other requests use the saved device bearer. Operation path IDs use canonical lowercase UUID strings, checked by parsing and exact string comparison.
 
 | Method and route | Input | Result or constraint |
 | --- | --- | --- |
 | `POST /v1/pair` | Pair code bearer; `{token}` body | Receiver info; 1–2048 body bytes |
+| `DELETE /v1/pair` | Device bearer; `{instanceId}` body | `{instanceId,revoked:true}` from the pinned receiver. The last revoked bearer can retry this request only |
 | `GET /v1/info` | Device bearer | `protocol`, `instanceId`, `receiveDir`, `os`, `maxBytes`, capabilities |
 | `POST /v1/validate` | `{name,size}` | `{ready:true}`; advisory check, not a filename reservation; 1–2048 bytes |
 | `PUT /v1/transfers/{id}` | Bytes, `Content-Length`, percent-encoded `X-Filename`, lowercase `X-SHA256` | Persistent receipt; no replay of existing ID |

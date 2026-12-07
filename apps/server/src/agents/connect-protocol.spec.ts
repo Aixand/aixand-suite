@@ -16,6 +16,8 @@ describe('Aixand Connect gateway contract', () => {
   it('bounds pairing and keeps its credential separate from transfer arguments', () => {
     const args = { key: id, peerId: 'netbird-peer', name: 'Windows PC', code: 'a'.repeat(43), port: 47831 };
     expect(valid('connect-pair', args)).toBe(true);
+    expect(valid('connect-revoke', { deviceId: id })).toBe(true);
+    expect(valid('connect-revoke', { deviceId: id, host: '127.0.0.1' })).toBe(false);
     for (const extra of [{ port: 0 }, { port: 65536 }, { code: '' }, { name: '' }, { ip: '127.0.0.1' }])
       expect(valid('connect-pair', { ...args, ...extra })).toBe(false);
   });

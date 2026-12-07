@@ -8,7 +8,7 @@ the Suite host to the companion; the browser and model do not carry them.
 
 ## Implementation status
 
-The companion source exists, but the Server adapters named below (`remote_chats.py`, `project_runs.py`, `project_matrix.py`, `connect_store`) are not present in the current application implementation. Gateway schemas alone do not establish end-to-end support. The tables retain the integration contract; remote orchestration and the historical validation recipes need requalification. See [source coverage](../implementation-status.md).
+The authenticated agents gateway routes Connect settings, pairing, device status, and revocation to the Connect registry. It also routes managed Codex Chat to the receiver's Agent Manager and Conversation Manager. Suite pins the paired receiver instance and chat session, then reads the device's retained journal on reconnect. Transfer, project-run, and comparison entries below describe their intended routing. See [source coverage](../implementation-status.md).
 
 ```mermaid
 flowchart TD
@@ -24,7 +24,7 @@ flowchart TD
 | Boundary | Contract |
 | --- | --- |
 | Public transport | `/api/agents/ws` validates `connect-*`; existing session, subscriptions, and backpressure apply |
-| Worker/storage | `Chats.connect_store()` loads `services/connect`; private chat SQLite uses separate settings/device/receipt tables |
+| Worker/storage | `SuiteChats` loads `services/connect` for device operations. The private workspace SQLite database keeps settings, devices, and revocation receipts |
 | Source setup | Suite-root `./dev.sh prepare`; `AIXAND_CONNECT_SOURCE` is an explicit development override |
 | Concurrency | HTTP/hash/streaming on bounded worker threads; four concurrent transfers; at most four progress events per second per transfer |
 | Chat authority | Profile/thread/active-turn/call ID derive the source; files stay inside the saved project; no arbitrary host, directory, chat, or credentials |
@@ -48,7 +48,7 @@ flowchart TD
 | --- | --- |
 | Direct Codex | File transfer/direct chats need no Undercurrent. Companion `--project-root` advertises remote Codex support |
 | Preflight | `connect-codex-inspect` verifies live NetBird identity, installation/login, and remote directory |
-| Routing | `chat-create` with `deviceId` uses `remote_chats.py`; pin device/directory; reject mixed remote target and local backend |
+| Routing | `chat-create` with `deviceId` uses [remote_chats.py](../../agent-bridge/application/services/remote_chats.py). It pins the receiver and selects an Auto or named device profile for managed Codex |
 | Native execution | One stdio `codex app-server` per live chat; four-process cap; bounded buffers; allowlisted requests and durable mutation receipts |
 | Reconnect | Reload retained thread history/approvals; a buffer gap requires reopening; never replay uncertain input or fall back to the Suite host |
 | Project copy | `copy_project_to_device`; `connect-project-copy/start/check/cancel`; needs `projectSnapshots`, no Codex or execution arguments |
@@ -75,14 +75,13 @@ flowchart TD
 | Selection or capability | Behavior |
 | --- | --- |
 | Discovery | `managerDiscovery`; `/v1/managers`; gateway `connect-managers-inspect`; tool `inspect_device_managers`; package/profile/preflight report, no launch or secret contents |
-| Auto | `chat-create` with `deviceId`, `profile: null`; quota routing happens on that machine |
+| Auto | `chat-create` with `deviceId`, `profile: null`; Agent Manager selects the profile on the receiver |
 | Specific | `profileSelection: {mode: "specific", profile: "personal"}`; legacy `remoteProfile` remains an exact-profile alias |
-| Direct | `{mode: "direct"}` explicitly uses device-native Codex; Direct on the Suite host retains the controller profile |
-| Managed transport | `remote_managed.py`; `/v1/managers/sessions/<chat UUID>` uses a fixed allowlist; interpreter, stores, runtime addresses, and connections stay device-owned |
-| Helper | Discovered/configured `--manager-python`; downloadable base companion remains dependency-free |
-| Authority | Agent Manager prepares launches/resources; Server Manager owns normalized sessions, receipts, event replay, approvals; Undercurrent owns retained processes |
+| Direct | The companion retains the direct CLI protocol. The current Suite route requires a managed profile |
+| Managed transport | `remote_chats.py`; `/v1/managers/sessions/<chat UUID>` uses a fixed allowlist and the paired instance |
+| Helper | The managed bundle selects its private interpreter, or administrators can provide `--manager-python` |
+| Authority | Agent Manager resolves the profile and local login. Conversation Manager owns the conversation worker, approvals, receipts and journal |
 | Pinning | Save interpreter, manager/runtime binding, create/launch IDs, account/profile/session before delivery; helper exit only disconnects |
-| Quota | Rank remaining weekly allowance; reject exhausted short-term or unknown/stale observations; no fallback for unavailable managers/quota |
 | Per-target policy | Project start accepts `profileSelection`; comparisons also accept `targetProfiles: [{deviceId, profileSelection}]`; omitted selection is independent Auto |
 | Readiness | Check before target upload; quota choice at launch; file-only copies need neither agents nor profile selection |
 
@@ -98,12 +97,8 @@ Run from `apps/server` in the existing compatible SDK environment:
 npm run build
 npm run lint
 npm test -- src/agents/connect-protocol.spec.ts src/agents/protocol.spec.ts
-PYTHONPATH=../../../manager-suites/agent-manager:../../../undercurrent/python/src:../../../manager-suites/prompt-manager/src:../../../carrier:../../../manager-suites/mcp-manager/src:../../../manager-suites/server-manager/src \
-  python3 -m unittest discover -s agent-bridge/tests -p 'test_remote_chats.py' -v
-PYTHONPATH=../../services/connect:../../../manager-suites/agent-manager:../../../undercurrent/python/src:../../../manager-suites/prompt-manager/src:../../../carrier:../../../manager-suites/mcp-manager/src:../../../manager-suites/server-manager/src \
-  python3 -m unittest discover -s agent-bridge/tests -p 'test_project_runs.py' -v
-PYTHONPATH=../../services/connect:../../../manager-suites/agent-manager:../../../undercurrent/python/src:../../../manager-suites/prompt-manager/src:../../../carrier:../../../manager-suites/mcp-manager/src:../../../manager-suites/server-manager/src \
-  python3 -m unittest discover -s agent-bridge/tests -p 'test_project_matrix.py' -v
+PYTHONPATH=shared:agent-bridge:../../services/connect:../../mcps/orchestration/src \
+  python3 -m unittest discover -s agent-bridge/tests -p 'test_sdk_chat_routes.py' -v
 ```
 
 From `apps/web`:

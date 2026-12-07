@@ -120,6 +120,7 @@ class Managers:
         if not isinstance(args, dict):
             raise ConnectError('Invalid manager arguments')
         fields = {'create': {'profile', 'cwd', 'permissionMode'}, 'state': set(), 'capabilities': set(), 'pending': set(), 'history': set(),
+                  'chat_state': set(), 'chat_view': set(), 'history_page': {'cursor', 'limit'}, 'turn_result': {'turnId'},
                   'events': {'after'}, 'operation': {'operationId'}, 'send': {'text', 'operationId'},
                   'cancel': {'turnId', 'operationId'}, 'respond': {'requestId', 'response', 'operationId'},
                   'commands': set(), 'configuration': set(), 'command': {'name', 'arguments', 'operationId'},
@@ -139,6 +140,9 @@ class Managers:
             args = {**args, 'cwd': self.receiver.codex.directory(args['cwd'])}
         if method == 'events' and (type(args['after']) is not int or not 0 <= args['after'] <= 2**53):
             raise ConnectError('Invalid managed event cursor')
+        if method == 'history_page' and (type(args['cursor']) is not int or not 0 <= args['cursor'] <= 2**53
+                                         or type(args['limit']) is not int or not 1 <= args['limit'] <= 64):
+            raise ConnectError('Invalid managed history cursor or limit')
         if method == 'send' and (not isinstance(args['text'], str) or not 1 <= len(args['text'].strip()) <= 40000):
             raise ConnectError('Managed message exceeds its text limit')
         if 'operationId' in args and (not isinstance(args['operationId'], str) or not re.fullmatch(

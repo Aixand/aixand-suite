@@ -4,7 +4,7 @@ import { agentsRequestSchema } from '../../server/src/agents/protocol'
 
 const deviceId = 'b01a1d94-dafd-4c3d-9f93-a1e6eb4c7921'
 const approvalId = 'b02a1d94-dafd-4c3d-9f93-a1e6eb4c7921'
-async function fixture(page: Page, failFirst = false, managerOptions?: { ready: boolean; nativeLogin: boolean }, localUnavailable = false) {
+async function fixture(page: Page, failFirst = false, managerOptions?: { ready: boolean; nativeLogin: boolean; managedOnly?: boolean }, localUnavailable = false) {
   const operations: { op: string; args: Record<string, unknown> }[] = []
   let chat: Record<string, unknown> | null = null
   let failures = failFirst ? 1 : 0
@@ -28,9 +28,10 @@ async function fixture(page: Page, failFirst = false, managerOptions?: { ready: 
         case 'spawn-settings-get': result = { defaultMode: 'read-only', revision: 0 }; break
         case 'chat-list': result = chat ? [chat] : []; break
         case 'chat-open': result = chat; break
-        case 'connect-devices': result = { configured: true, apiUrl: 'https://api.netbird.io/api', devices: [
+        case 'connect-devices': result = { configured: true, apiUrl: 'https://api.netbird.io/api',
+          ...(managerOptions?.managedOnly ? { remoteOperationsAvailable: false, managedChatAvailable: true } : {}), devices: [
           { id: deviceId, peerId: 'mac', name: 'MacBook', ip: '100.105.89.222', port: 47831, os: 'Darwin', receiveDir: '/Users/owner/Downloads',
-            paired: true, online: true, status: 'ready', capabilities: { files: true, codex: true, managerDiscovery: Boolean(managerOptions) } },
+            paired: true, online: true, status: 'ready', capabilities: { files: true, codex: true, managerDiscovery: Boolean(managerOptions), managedChat: Boolean(managerOptions) } },
           { id: 'legacy', name: 'File PC', status: 'ready', capabilities: { files: true } },
           { id: 'offline', name: 'Offline PC', status: 'offline', capabilities: { files: true, codex: true } },
         ] }; break
@@ -79,16 +80,15 @@ async function fixture(page: Page, failFirst = false, managerOptions?: { ready: 
   } }
 }
 
-async function chooseMac(page: Page, nativeLogin = true) {
+async function chooseMac(page: Page, nativeLogin = true, managedOnly = false) {
   await page.goto('/#/chat')
-  await page.getByRole('button', { name: 'Chat settings', exact: true }).click()
   await page.getByRole('button', { name: 'Remote chat', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: 'Start a remote chat', exact: true })
   await dialog.getByRole('button', { name: /Run on device/ }).click()
   await expect(page.getByRole('option', { name: /File PC/ })).toHaveAttribute('aria-disabled', 'true')
   await expect(page.getByRole('option', { name: /Offline PC/ })).toHaveAttribute('aria-disabled', 'true')
   await page.getByRole('option', { name: 'MacBook', exact: true }).click()
-  await expect(dialog.getByText(nativeLogin ? /Signed in on device/ : /Sign in to Codex/)).toBeVisible()
+  if (!managedOnly) await expect(dialog.getByText(nativeLogin ? /Signed in on device/ : /Sign in to Codex/)).toBeVisible()
   await dialog.getByRole('textbox', { name: 'Project directory on device', exact: true }).fill('~/dev/project')
   if (await dialog.getByText(/Auto requires Agent Manager/).count()) {
     await dialog.getByRole('button', { name: /Codex configuration on device/ }).click()
@@ -172,10 +172,12 @@ test('uncertain creation retains its identity and mobile dialog is accessible', 
 })
 
 test('a remote manager profile uses its own login and retains its selection on retry and reload', async ({ page }) => {
-  const state = await fixture(page, true, { ready: true, nativeLogin: false })
-  const dialog = await chooseMac(page, false)
+  const state = await fixture(page, true, { ready: true, nativeLogin: false, managedOnly: true })
+  const dialog = await chooseMac(page, false, true)
   await expect(dialog.getByRole('button', { name: 'Start remote chat', exact: true })).toBeEnabled()
+  await expect(dialog.getByText(/Sign in to Codex/)).toHaveCount(0)
   await dialog.getByRole('button', { name: /Codex configuration on device/ }).click()
+  await expect(page.getByRole('option', { name: 'Direct Codex · native login', exact: true })).toHaveCount(0)
   await page.getByRole('option', { name: 'Agent Manager · personal', exact: true }).click()
   await dialog.getByText('Device manager details', { exact: true }).click()
   await expect(dialog.getByText('Managed Codex available', { exact: true })).toBeVisible()

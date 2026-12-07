@@ -1,17 +1,20 @@
 # Implementation status and integration gaps
 
-This map describes the inspected checkout, not a release certification. The companion and retained sender library have concrete implementations. Current Server routing, UI schemas and historical documentation must not be combined into an unsupported claim of working remote orchestration.
+The current Server routes device management and managed Codex Chat. Browser
+download setup covers Linux x86-64, macOS Apple silicon, and Windows x86-64.
+Remote file transfers and project orchestration still need Server application
+routing.
 
 | Subsystem | Present source | Gap or interpretation |
 | --- | --- | --- |
 | Pairing and file receiving | [companion.py](../../aixand_connect/companion.py), [protocol.py](../../aixand_connect/protocol.py) | Real bounded receiver API; network policy and actual tunnel reachability remain external |
-| Sender registry/transfers | [service.py](../../aixand_connect/service.py) | Embeddable implementation, not independently proof of active Server wiring |
-| Direct Codex | [codex.py](../../aixand_connect/codex.py) | Device-local native process API; current Suite remote-chat adapter absent; Windows native execution unverified |
-| Managed conversations | [manager_helper.py](../../aixand_connect/manager_helper.py), [managers.py](../../aixand_connect/managers.py) | Conversation Manager retained worker implementation; incompatible older route bindings explicitly rejected |
+| Sender registry/transfers | [service.py](../../aixand_connect/service.py) | Suite exposes the registry and revocation. Transfer routing remains a separate milestone |
+| Direct Codex | [codex.py](../../aixand_connect/codex.py) | The receiver keeps the direct API. Suite routes new remote chats through its managed adapter |
+| Managed conversations | [manager_helper.py](../../aixand_connect/manager_helper.py), [remote_chats.py](../../../../apps/server/agent-bridge/application/services/remote_chats.py) | Suite can select the device profile, start a chat, stream journal updates, answer approvals, cancel, and reattach to the existing worker |
 | Snapshot/workspace | [snapshot.py](../../aixand_connect/snapshot.py), [project_workspace.py](../../aixand_connect/project_workspace.py) | Build, verify and publish source; no project matrix scheduling or parent report implementation here |
 | Download | [connect.module.ts](../../../../apps/server/src/connect/connect.module.ts) | Current Server endpoint serves existing archive |
 | Suite requests | [protocol.ts](../../../../apps/server/src/agents/protocol.ts) | Retains pairing/transfers, inspections, project copy/start/compare and activity schemas; validation is not dispatch |
-| Bridge dispatch | [main.py](../../../../apps/server/agent-bridge/main.py), [chats.py](../../../../apps/server/agent-bridge/application/chats.py) | `connect-*` forwards to chat store, but current chat implementation has no corresponding legacy Connect handlers |
+| Bridge dispatch | [main.py](../../../../apps/server/agent-bridge/main.py), [chats.py](../../../../apps/server/agent-bridge/application/chats.py) | Device operations reach the Connect registry in the private workspace database |
 | Web projections | [Connect module guide](../../../../apps/web/docs/modules/connect.md) | Device/transfer/remote-chat/comparison components and fixtures remain; backend availability separate |
 
 ## Device trust
@@ -24,7 +27,7 @@ Verified publication requires a matching receipt. Lost acknowledgment stays unce
 
 ## Remote execution
 
-The companion implements [direct Codex sessions](../integrations/direct-codex.md), [managed conversations](../integrations/managers.md) and [snapshot publication](../lifecycles/projects.md). Current Server orchestration does not supply the removed remote-chat/project-run integration. A prepared workspace or retained native turn is not an accepted parent report.
+The companion implements [direct Codex sessions](../integrations/direct-codex.md), [managed conversations](../integrations/managers.md) and [snapshot publication](../lifecycles/projects.md). The managed Chat route keeps the receiver and session identity fixed. Project-run orchestration remains outside that route.
 
 ## Historical contracts to preserve without overstating
 

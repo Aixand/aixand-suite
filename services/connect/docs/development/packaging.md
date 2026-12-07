@@ -1,6 +1,6 @@
 # Companion packaging and platforms
 
-The downloadable companion is a deterministic Python zipapp, not a native installer or background service. Python 3.11+ and a running companion process are required on the receiving device. File transfer has no third-party runtime dependency; optional managed conversations need compatible installed libraries in a selected interpreter.
+The companion is available as a deterministic Python zipapp. The managed companion build adds a private portable Python with Agent Manager, Conversation Manager, and their dependencies. Both builds run as a process on the receiving device.
 
 ## Build contract
 
@@ -15,11 +15,56 @@ python3 services/connect/build_companion.py build/connect/companion.pyz
 
 [pyproject.toml](../../pyproject.toml) defines the `aixand-connect` entry point and optional `managers` extras. Optional resource capture additionally imports orchestration MCP support at request time. Inventory reports absent optional packages rather than installing them.
 
+## Managed companion bundle
+
+Build on the target OS and architecture. Supply the portable Python root
+and a reviewed wheelhouse for that target. The builder installs offline and
+records the Connect version, resolved dependencies, and wheel hashes in `runtime.json`.
+
+```sh
+python3 services/connect/build_managed_companion.py \
+  --python-root /path/to/portable-python \
+  --wheelhouse /path/to/reviewed-wheels \
+  --output build/connect/managed
+```
+
+Run `bin/aixand-connect` or `bin\aixand-connect.cmd` inside the bundle with your private NetBird address,
+receiving folder, and `--project-root`. The launcher selects the bundled
+interpreter. `bin/agent` manages native profiles on the device. Install and sign
+in to a compatible Codex CLI locally before starting Chat.
+
+Extract newer bundles into new directories and preserve the receiver state and
+Agent Manager profiles. A retained chat pins the interpreter it started with.
+Keep the older bundle available until those sessions have ended.
+
 ## Server distribution boundary
 
 [ConnectController](../../../../apps/server/src/connect/connect.module.ts) serves `GET /connect/companion`, selecting absolute `AIXAND_CONNECT_COMPANION` or `build/connect/companion.pyz` relative to Server's working directory. It rejects missing, symlink, empty or over-16-MiB artifacts, returns private/no-store ZIP download headers, and never rebuilds or executes the archive. [connect.spec.ts](../../../../apps/server/src/connect/connect.spec.ts) tests that boundary. Server's application authentication applies separately from companion bearer pairing.
 
-`AIXAND_CONNECT_SOURCE` in [python.ts](../../../../apps/server/src/agents/python.ts) adds the package source path to the bridge environment; installing into `AGENTS_PYTHON` is another loading option. Path configuration does not restore the [missing Connect application handlers](../reference/status.md).
+To make a reviewed bundle available in **Settings → Devices → Add device → Companion setup**, archive the directory from the managed build using the name expected by the setup instructions.
+
+```sh
+tar -czf build/connect/aixand-connect-managed-linux-x86_64.tar.gz \
+  -C /path/to/staging aixand-connect-managed-linux-x86_64
+```
+
+For Apple silicon, use `aixand-connect-managed-macos-arm64` as the directory
+name and `aixand-connect-managed-macos-arm64.tar.gz` as the archive name.
+
+On Windows x86-64, create the ZIP from the build directory's parent.
+
+```powershell
+& .\aixand-connect-managed-windows-x86_64\python\python.exe -I -B -m zipfile -c `
+  aixand-connect-managed-windows-x86_64.zip aixand-connect-managed-windows-x86_64
+```
+
+The development server looks in `build/connect`. Packaged servers look beside
+their configured companion zipapp. Set `AIXAND_CONNECT_MANAGED_LINUX_X64`,
+`AIXAND_CONNECT_MANAGED_MACOS_ARM64`, or `AIXAND_CONNECT_MANAGED_WINDOWS_X64` to
+serve an archive from another absolute path. Suite streams the configured
+artifact up to 128 MiB to authenticated users.
+
+`AIXAND_CONNECT_SOURCE` in [python.ts](../../../../apps/server/src/agents/python.ts) adds the package source path to the bridge environment. Installing into `AGENTS_PYTHON` is another loading option. See [implementation status](../reference/status.md) for available Suite routes.
 
 | Platform concern | Present source and limitation |
 | --- | --- |
@@ -27,7 +72,7 @@ python3 services/connect/build_companion.py build/connect/companion.pyz
 | Receiver | Windows/macOS/Linux code paths; hard-link-capable destination filesystem required, such as NTFS/APFS/ext4 |
 | Bind | Literal private IPv4, TCP 47831 default; firewall/tunnel policy external |
 | Direct Codex | Native binary and native login on device; Windows native execution remains unverified |
-| Managed chats | Helper readiness explicitly requires POSIX; Agent and Conversation packages together |
+| Managed chats | Agent Manager and Conversation Manager share a private runtime. Windows state and local IPC use account-specific ACLs |
 | Terminal/desktop | No interactive terminal attachment or remote desktop implementation in this component |
 | Windows storage | Use user-specific ACLs; POSIX chmod semantics do not establish equivalent ACL enforcement |
 

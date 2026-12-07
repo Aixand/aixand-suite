@@ -14,9 +14,11 @@ import time
 from urllib.parse import quote, urlsplit
 import uuid
 
-from .protocol import CHUNK, MAX_FILE, PORT, ConnectError, address, filename, identifier, request, response_json
+from .protocol import CHUNK, MAX_FILE, PORT, ConnectError, ConnectHTTPError, address, filename, identifier, request, response_json
 
 ACTIVE = {"preparing", "sending", "cancelling"}
+DEVICE_OPERATIONS = frozenset({"connect-status", "connect-configure", "connect-peers", "connect-devices",
+                               "connect-pair", "connect-revoke", "connect-forget"})
 
 
 def label(value):
@@ -108,11 +110,13 @@ class Connect:
         self.peers_fetch, self.allow_loopback = peers_fetch, allow_loopback
         self.tasks, self.controls = {}, {}
         self.closing = False
-        self.config_lock = asyncio.Lock()
         self.device_lock = asyncio.Lock()
+        self.peer_lock = asyncio.Lock()
+        self.cached_peers = None
         with db:
             db.execute("CREATE TABLE IF NOT EXISTS connect_settings (id INTEGER PRIMARY KEY, record TEXT NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS connect_devices (id TEXT PRIMARY KEY, record TEXT NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS connect_revocations (id TEXT PRIMARY KEY)")
             db.execute("CREATE TABLE IF NOT EXISTS connect_transfers (id TEXT PRIMARY KEY, chat TEXT NOT NULL, signature TEXT NOT NULL, record TEXT NOT NULL)")
             db.execute("CREATE INDEX IF NOT EXISTS connect_transfer_signature ON connect_transfers(signature)")
             db.execute("CREATE INDEX IF NOT EXISTS connect_transfer_chat ON connect_transfers(chat)")
@@ -131,11 +135,17 @@ class Connect:
         config = self.config()
         return {"configured": bool(config), "apiUrl": config["apiUrl"] if config else "https://api.netbird.io/api"}
 
-    async def peers(self):
-        config = self.config()
-        if not config:
-            return []
-        return await asyncio.to_thread(self.peers_fetch, config["apiUrl"], config["token"])
+    async def peers(self, *, max_age=0):
+        async with self.peer_lock:
+            config = self.config()
+            if not config:
+                return []
+            saved = self.cached_peers
+            if saved and saved[0] == config and time.monotonic() - saved[1] < max_age:
+                return saved[2]
+            peers = await asyncio.to_thread(self.peers_fetch, config["apiUrl"], config["token"])
+            self.cached_peers = (config, time.monotonic(), peers)
+            return peers
 
     def devices(self):
         return [json.loads(row[0]) for row in self.db.execute("SELECT record FROM connect_devices")]
@@ -160,16 +170,67 @@ class Connect:
                 or info["maxBytes"] < 0):
             raise ConnectError("The companion identity or receiving folder changed. Pair this device again")
 
+    def confirm_pair(self, device, info):
+        if not isinstance(info, dict) or info.get("protocol") != 1:
+            raise ConnectError("Unsupported companion protocol")
+        identifier(info.get("instanceId"))
+        if not isinstance(info.get("receiveDir"), str) or len(info["receiveDir"]) > 4096:
+            raise ConnectError("Invalid companion receiving folder")
+        paired = {**device, "instanceId": info["instanceId"], "receiveDir": info["receiveDir"],
+                  "os": str(info.get("os", ""))[:128], "paired": True}
+        self.verify_info(paired, info)
+        self.save_device(paired)
+        return self.public_device(paired)
+
+    async def paired_host(self, device, *, max_age=0):
+        host = address(device["ip"], loopback=self.allow_loopback)
+        peer = next((row for row in await self.peers(max_age=max_age) if row["id"] == device["peerId"]), None)
+        if not peer or not peer["connected"] or peer["ip"] != host:
+            raise ConnectError("Reach this device at its saved NetBird address and try again")
+        return host
+
+    async def remote_request(self, key, path, body=None, *, instance_id=None, timeout=5, mutation=False):
+        device = self.device(key)
+        if not device.get("paired") or device.get("revocationPending"):
+            raise ConnectError("This device needs an active pairing")
+        if instance_id is not None and device["instanceId"] != instance_id:
+            raise ConnectError("This chat belongs to a different companion instance")
+        host = await self.paired_host(device, max_age=0 if mutation else 5)
+        endpoint = (host, device["port"], device["token"])
+        info = await asyncio.to_thread(request, *endpoint, 'GET', '/v1/info')
+        self.verify_info(device, info)
+        if self.device(key) != device:
+            raise ConnectError("Device pairing changed while checking the companion")
+        capabilities = info.get('capabilities')
+        if path.startswith('/v1/managers/sessions/') and (not isinstance(capabilities, dict) or capabilities.get('managedChat') is not True):
+            raise ConnectError("Update the companion and configure a project root to use managed Chat")
+        try:
+            return await asyncio.to_thread(request, *endpoint, 'GET' if body is None else 'POST', path, body, timeout=timeout)
+        except ConnectHTTPError:
+            raise
+        except ConnectError as error:
+            if mutation:
+                raise http.client.HTTPException("The companion could not confirm this request") from error
+            raise
+
     async def listing(self):
-        peers = {peer["id"]: peer for peer in await self.peers()}
+        inventory_error = None
+        try:
+            peers = {peer["id"]: peer for peer in await self.peers()}
+        except ConnectError as error:
+            peers, inventory_error = {}, str(error)
         semaphore = asyncio.Semaphore(4)
 
         async def inspect(device):
             value = self.public_device(device)
             peer = peers.get(device["peerId"])
             value.update(online=False, status="offline", error=None)
-            if not device.get("paired"):
+            if device.get("revocationPending"):
+                value.update(status="revocation-pending", error="Revocation is unconfirmed. Retry when the companion is reachable.")
+            elif not device.get("paired"):
                 value.update(status="pairing-required", error="Finish pairing this device")
+            elif inventory_error:
+                value.update(status="unreachable", error="Device status is unavailable while NetBird inventory cannot be loaded")
             elif peer and peer["ip"] != device["ip"]:
                 value.update(status="pairing-required", error="NetBird address changed; pair this device again")
             elif peer and peer["connected"]:
@@ -177,17 +238,31 @@ class Connect:
                     try:
                         info = await asyncio.to_thread(request, device["ip"], device["port"], device["token"], "GET", "/v1/info")
                         self.verify_info(device, info)
-                        value.update(online=True, status="ready", capabilities=info.get("capabilities", {"files": True, "codex": False}))
+                        capabilities = info.get("capabilities")
+                        value.update(online=True, status="ready", capabilities={
+                            key: capabilities.get(key) is True for key in ("files", "codex", "projectSnapshots", "managerDiscovery", "managedChat")
+                        } if isinstance(capabilities, dict) else {"files": True, "codex": False})
+                    except ConnectHTTPError as error:
+                        if error.status == 401:
+                            value.update(status="pairing-required", error="The companion no longer accepts this pairing")
+                        else:
+                            value.update(status="unreachable", error="Companion could not report its status")
+                    except ConnectError as error:
+                        value.update(status="pairing-required", error=str(error))
                     except (OSError, ValueError, http.client.HTTPException):
                         value.update(status="unreachable", error="Companion unavailable. Check its process, pairing, and NetBird access policy")
             return value
-        return {**self.settings(), "devices": await asyncio.gather(*(inspect(device) for device in self.devices()))}
+        devices = self.devices()
+        observed = await asyncio.gather(*(inspect(device) for device in devices))
+        current = {device["id"]: device for device in self.devices()}
+        return {**self.settings(), "inventoryError": inventory_error,
+                "devices": [value for device, value in zip(devices, observed) if current.get(device["id"]) == device]}
 
     async def configure(self, args):
         url, token = api_url(args["apiUrl"]), args["token"].strip()
         if not 16 <= len(token) <= 4096 or any(ord(c) < 33 or ord(c) > 126 for c in token):
             raise ConnectError("Enter a valid NetBird API token")
-        async with self.config_lock:
+        async with self.device_lock:
             if self.config() and self.config()["apiUrl"] != url and self.devices():
                 raise ConnectError("Remove paired devices before switching NetBird accounts or API hosts")
             await asyncio.to_thread(self.peers_fetch, url, token)
@@ -210,14 +285,22 @@ class Connect:
                 raise ConnectError("Enter the companion's one-time pairing code")
             devices = self.devices()
             previous = next((d for d in devices if d["peerId"] == peer["id"]), None)
-            if any(d["name"].casefold() == name.casefold() and d != previous for d in devices):
+            if any(d != previous and name.casefold() in (d['name'].casefold(), (d.get('pendingPair') or d)['name'].casefold()) for d in devices):
                 raise ConnectError("Choose a unique device name")
             if not previous and len(devices) >= 16:
                 raise ConnectError("This MVP supports up to 16 paired devices")
-            device = {"id": previous["id"] if previous else str(uuid.uuid4()), "peerId": peer["id"], "ip": host,
-                      "port": port, "name": name, "paired": False, "pairKey": key,
-                      "token": previous["token"] if previous and previous.get("pairKey") == key else secrets.token_urlsafe(32)}
-            self.save_device(device)  # Retain credential before contacting the receiver.
+            if previous and previous.get("revocationPending"):
+                raise ConnectError("Finish revoking the existing connection before pairing again")
+            intent = {"peerId": peer["id"], "ip": host, "port": port, "name": name}
+            pending = previous.get("pendingPair") if previous and previous.get("paired") else previous
+            retained = next((row for row in (pending, previous) if row and row.get("pairKey") == key), None)
+            if retained and any(retained.get(field) != value for field, value in intent.items()):
+                raise ConnectError("This pairing attempt belongs to different device settings")
+            if retained and retained.get("paired"):
+                return self.public_device(retained)
+            device = {**intent, "id": previous["id"] if previous else str(uuid.uuid4()), "paired": False,
+                      "pairKey": key, "token": retained["token"] if retained else secrets.token_urlsafe(32)}
+            self.save_device({**previous, "pendingPair": device} if previous and previous.get("paired") else device)
             try:
                 info = await asyncio.to_thread(request, host, port, args["code"], "POST", "/v1/pair", {"token": device["token"]})
             except (OSError, ValueError, http.client.HTTPException):
@@ -226,14 +309,72 @@ class Connect:
                     info = await asyncio.to_thread(request, host, port, device["token"], "GET", "/v1/info")
                 except (OSError, ValueError, http.client.HTTPException):
                     raise ConnectError("Could not pair. Check the companion, NetBird policy, and pairing code; retry or generate a new code") from None
-            if not isinstance(info, dict) or info.get("protocol") != 1:
-                raise ConnectError("Unsupported companion protocol")
-            identifier(info["instanceId"])
-            if not isinstance(info.get("receiveDir"), str) or len(info["receiveDir"]) > 4096:
-                raise ConnectError("Invalid companion receiving folder")
-            device.update(instanceId=info["instanceId"], receiveDir=info["receiveDir"], os=str(info.get("os", ""))[:128], paired=True)
-            self.save_device(device)
-            return self.public_device(device)
+            return self.confirm_pair(device, info)
+
+    async def revoke(self, key):
+        key = identifier(key)
+        async with self.device_lock:
+            result = {"deviceId": key, "revoked": True}
+            if self.db.execute("SELECT 1 FROM connect_revocations WHERE id=?", (key,)).fetchone():
+                return result
+            device = self.device(key)
+            if not device.get("paired"):
+                raise ConnectError("Finish pairing before revoking this device")
+            if self.pending_for(key):
+                raise ConnectError("Resolve active or uncertain transfers before revoking access")
+            host = await self.paired_host(device)
+            self.save_device({**device, "revocationPending": True})
+
+            async def revoke_with(token):
+                return await asyncio.to_thread(request, host, device["port"], token, "DELETE", "/v1/pair",
+                                               {"instanceId": device["instanceId"]})
+            try:
+                try:
+                    receipt = await revoke_with(device["token"])
+                except ConnectHTTPError as error:
+                    pending = device.get("pendingPair")
+                    if error.status != 401 or not pending or (pending["ip"], pending["port"]) != (host, device["port"]):
+                        raise
+                    receipt = await revoke_with(pending["token"])
+            except ConnectHTTPError as error:
+                if error.status in (404, 409) and not device.get("revocationPending"):
+                    # Explicit rejections did not revoke this pairing.
+                    self.save_device(device)
+                if error.status == 404:
+                    raise ConnectError("Update the companion on this device and retry revocation") from None
+                if error.status == 409:
+                    raise ConnectError("The companion identity changed. Revocation could not be confirmed") from None
+                raise ConnectError("Revocation is unconfirmed. Check the pairing and retry") from None
+            except (OSError, ValueError, http.client.HTTPException):
+                raise ConnectError("Revocation is unconfirmed. Check the companion and retry") from None
+            if not isinstance(receipt, dict) or receipt.get("revoked") is not True or receipt.get("instanceId") != device["instanceId"]:
+                raise ConnectError("The companion did not confirm revocation for this device")
+            with self.db:
+                self.db.execute("INSERT INTO connect_revocations VALUES (?)", (key,))
+                self.db.execute("DELETE FROM connect_devices WHERE id=?", (key,))
+            return result
+
+    async def forget(self, key):
+        async with self.device_lock:
+            device = self.device(key)
+            if device.get("paired"):
+                raise ConnectError("Use Revoke access so the companion removes Suite's credential")
+            if self.pending_for(device["id"]):
+                raise ConnectError("Resolve active or uncertain transfers before removing this device")
+            host = await self.paired_host(device)
+            try:
+                info = await asyncio.to_thread(request, host, device["port"], device["token"], "GET", "/v1/info")
+            except ConnectHTTPError as error:
+                if error.status != 401:
+                    raise ConnectError("Check the companion before removing this pairing attempt") from None
+            except (OSError, ValueError, http.client.HTTPException):
+                raise ConnectError("Check the companion before removing this pairing attempt") from None
+            else:
+                self.confirm_pair(device, info)
+                raise ConnectError("The companion accepted this pairing. Use Revoke access to remove it")
+            with self.db:
+                self.db.execute("DELETE FROM connect_devices WHERE id=?", (device["id"],))
+            return {"removed": True}
 
     def get(self, key, chat_id=None):
         row = self.db.execute("SELECT record FROM connect_transfers WHERE id=?", (identifier(key),)).fetchone()
@@ -279,8 +420,8 @@ class Connect:
         if not project or Path(project[0]).resolve() != Path(source["cwd"]).resolve():
             raise ConnectError("This chat's saved project is unavailable or has moved")
         device = self.device(args["deviceId"])
-        if not device.get("paired"):
-            raise ConnectError("Finish pairing this device first")
+        if not device.get("paired") or device.get("revocationPending"):
+            raise ConnectError("This device needs an active pairing before it can receive files")
         path = args["path"]
         if not isinstance(path, str) or not 1 <= len(path) <= 4096 or "\x00" in path:
             raise ConnectError("Select a file inside the current project")
@@ -440,15 +581,10 @@ class Connect:
             return await self.listing()
         if op == "connect-pair":
             return await self.pair(args)
+        if op == "connect-revoke":
+            return await self.revoke(args["deviceId"])
         if op == "connect-forget":
-            if self.device_lock.locked():
-                raise ConnectError("Wait for pairing to finish before removing a device")
-            device = self.device(args["deviceId"])
-            if self.pending_for(device["id"]):
-                raise ConnectError("Resolve active or uncertain transfers before removing this device")
-            with self.db:
-                self.db.execute("DELETE FROM connect_devices WHERE id=?", (device["id"],))
-            return {"removed": True}
+            return await self.forget(args["deviceId"])
         if op == "connect-transfers":
             return {"transfers": self.transfers(args.get("chatId"))}
         if op == "connect-send":

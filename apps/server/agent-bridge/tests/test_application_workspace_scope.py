@@ -46,3 +46,14 @@ class WorkspaceScopeTests(unittest.TestCase):
                 db.execute("CREATE TABLE projects(id TEXT)")
                 db.execute("INSERT INTO projects VALUES ('p')")
             self.assertNotEqual(database_path(root, Path(directory) / "providers.toml", Path(directory) / "runtime-two"), original)
+
+    def test_first_provider_config_keeps_an_existing_connect_registry(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, AGENTS_STATE_DIR=directory):
+            root, runtime = Path(directory) / 'manager', Path(directory) / 'runtime'
+            original = database_path(root, None, runtime)
+            with sqlite3.connect(original) as db:
+                db.execute('CREATE TABLE connect_devices (id TEXT)')
+                db.execute("INSERT INTO connect_devices VALUES ('paired-device')")
+            config = Path(directory) / 'providers.toml'
+            config.touch()
+            self.assertEqual(database_path(root, config, runtime), original)

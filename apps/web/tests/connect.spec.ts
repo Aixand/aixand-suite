@@ -9,6 +9,7 @@ const transferId = 'c01a1d94-dafd-4c3d-9f93-a1e6eb4c7921'
 async function fixture(page: Page, withTransfer = false) {
   let settings: ConnectStatus = { configured: false, apiUrl: 'https://api.netbird.io/api' }
   const devices: Device[] = []
+  let loseRevocation = false
   let transfer: Transfer = { id: transferId, chatId, deviceId, device: 'Windows PC', source: 'dist/app.zip', name: 'app.zip',
     status: 'sending', bytesSent: 1024, size: 4096, destination: null, sha256: null, error: null,
     sourceCallId: 'send-call', sourceTurnId: 'turn', revision: 2, createdAt: 2, updatedAt: 2 }
@@ -52,6 +53,15 @@ async function fixture(page: Page, withTransfer = false) {
           packages: { agent: { installed: true, version: '0.1.0', configured: true } }, profiles: [{ profile: 'personal', auth: null }],
           runtime: { ready: false }, managedCodex: false, reason: 'Managed remote sessions currently require a POSIX device' }; break
         case 'connect-forget': devices.length = 0; result = { removed: true }; break
+        case 'connect-revoke': {
+          if (loseRevocation) {
+            loseRevocation = false
+            devices[0].status = 'revocation-pending'
+            route.send(JSON.stringify({ type: 'error', id: message.id, code: 'connect', message: 'Revocation is unconfirmed. Check the companion and retry' }))
+            return
+          }
+          devices.length = 0; result = { deviceId, revoked: true }; break
+        }
         case 'connect-cancel': transfer = { ...transfer, status: 'cancelled', error: 'Cancelled', revision: transfer.revision + 1 }; result = transfer; emit(transfer); break
         case 'connect-check': transfer = { ...transfer, status: 'completed', bytesSent: transfer.size, error: null,
           destination: 'C:\\Users\\Owner\\Downloads\\app.zip', sha256: 'a'.repeat(64), revision: transfer.revision + 1 }; result = transfer; emit(transfer); break
@@ -59,12 +69,61 @@ async function fixture(page: Page, withTransfer = false) {
       route.send(JSON.stringify({ type: 'result', id: message.id, result }))
     })
   })
-  return { operations, update: (changes: Partial<Transfer>) => { transfer = { ...transfer, ...changes, revision: transfer.revision + 1 }; emit(transfer) },
+  return { operations, loseNextRevocation: () => { loseRevocation = true },
+    update: (changes: Partial<Transfer>) => { transfer = { ...transfer, ...changes, revision: transfer.revision + 1 }; emit(transfer) },
     stale: () => emit({ ...transfer, revision: 1, status: 'sending' }) }
 }
 
-test('connect NetBird, download the companion, pair a device, and forget it', async ({ page }) => {
+test('choose a platform and download managed companions before configuring NetBird', async ({ page }) => {
+  await fixture(page)
+  await page.route('**/api/connect/companion/managed', route => route.fulfill({ json: { available: true, macosArm64: true, windowsX64: true } }))
+  await page.route('**/api/connect/companion/managed/linux-x86_64', route => route.fulfill({
+    contentType: 'application/gzip',
+    headers: { 'Content-Disposition': 'attachment; filename="aixand-connect-managed-linux-x86_64.tar.gz"' },
+    body: Buffer.from('managed archive fixture'),
+  }))
+  await page.route('**/api/connect/companion/managed/windows-x86_64', route => route.fulfill({
+    contentType: 'application/zip',
+    headers: { 'Content-Disposition': 'attachment; filename="aixand-connect-managed-windows-x86_64.zip"' },
+    body: Buffer.from('managed Windows archive fixture'),
+  }))
+  await page.route('**/api/connect/companion/managed/macos-arm64', route => route.fulfill({
+    contentType: 'application/gzip',
+    headers: { 'Content-Disposition': 'attachment; filename="aixand-connect-managed-macos-arm64.tar.gz"' },
+    body: Buffer.from('managed macOS archive fixture'),
+  }))
+  await page.goto('/#/settings?section=devices')
+  await page.getByRole('button', { name: 'Device actions', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Add device', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Connect NetBird', exact: true })
+  await dialog.getByRole('button', { name: 'Companion setup', exact: true }).click()
+  await expect(dialog.getByText(/--project-root/)).toBeVisible()
+  const pending = page.waitForEvent('download')
+  await dialog.getByRole('link', { name: 'Download managed companion for Linux x86-64' }).click()
+  const download = await pending
+  expect(download.suggestedFilename()).toBe('aixand-connect-managed-linux-x86_64.tar.gz')
+  expect(await download.failure()).toBeNull()
+  await dialog.getByRole('button', { name: /Receiving platform/ }).click()
+  await page.getByRole('option', { name: 'Windows x86-64', exact: true }).click()
+  await expect(dialog.getByText(/Expand-Archive/)).toBeVisible()
+  const pendingWindows = page.waitForEvent('download')
+  await dialog.getByRole('link', { name: 'Download managed companion for Windows x86-64' }).click()
+  const windows = await pendingWindows
+  expect(windows.suggestedFilename()).toBe('aixand-connect-managed-windows-x86_64.zip')
+  expect(await windows.failure()).toBeNull()
+  await dialog.getByRole('button', { name: /Receiving platform/ }).click()
+  await page.getByRole('option', { name: 'macOS Apple silicon', exact: true }).click()
+  await expect(dialog.getByText(/tar -xzf aixand-connect-managed-macos-arm64.tar.gz/)).toBeVisible()
+  const pendingMacos = page.waitForEvent('download')
+  await dialog.getByRole('link', { name: 'Download managed companion for macOS Apple silicon' }).click()
+  const macos = await pendingMacos
+  expect(macos.suggestedFilename()).toBe('aixand-connect-managed-macos-arm64.tar.gz')
+  expect(await macos.failure()).toBeNull()
+})
+
+test('connect NetBird, download the companion, pair a device, and revoke it', async ({ page }) => {
   const state = await fixture(page)
+  await page.route('**/api/connect/companion/managed', route => route.fulfill({ json: { available: false } }))
   await page.goto('/#/settings?section=devices')
   await expect(page.getByRole('textbox', { name: 'NetBird API token', exact: true })).toHaveCount(0)
   await page.getByRole('button', { name: 'Device actions', exact: true }).click()
@@ -78,6 +137,7 @@ test('connect NetBird, download the companion, pair a device, and forget it', as
   await expect(dialog.getByRole('button', { name: 'Download companion', exact: true })).toBeHidden()
   await dialog.getByRole('button', { name: 'Companion setup', exact: true }).click()
   await expect(dialog.getByRole('button', { name: 'Download companion', exact: true })).toBeVisible()
+  await expect(dialog.getByText('This Suite server has no managed companion download configured.')).toBeVisible()
   await page.route('**/api/connect/companion', route => route.fulfill({ contentType: 'application/zip', body: Buffer.from('PK companion fixture') }))
   const pendingDownload = page.waitForEvent('download')
   await dialog.getByRole('button', { name: 'Download companion', exact: true }).click()
@@ -110,9 +170,15 @@ test('connect NetBird, download the companion, pair a device, and forget it', as
   await expect(page.getByText('Managed Codex not ready', { exact: true })).toBeVisible()
   await expect(page.getByText('Device profiles: personal', { exact: true })).toBeVisible()
   expect(state.operations.find((row) => row.op === 'connect-managers-inspect')?.args).toEqual({ deviceId })
-  await page.getByRole('button', { name: 'Remove Windows PC', exact: true }).click()
-  await page.getByRole('button', { name: 'Remove device', exact: true }).click()
+  state.loseNextRevocation()
+  await page.getByRole('button', { name: 'Revoke access to Windows PC', exact: true }).click()
+  await page.getByRole('button', { name: 'Revoke access', exact: true }).click()
+  await expect(page.getByText('Revocation unconfirmed', { exact: true })).toBeVisible()
+  await expect(page.getByRole('alert')).toContainText('Revocation is unconfirmed')
+  await page.getByRole('button', { name: 'Revoke access', exact: true }).click()
   await expect(page.getByText('No devices paired yet.')).toBeVisible()
+  await expect(page.getByText('Access revoked for Windows PC.')).toBeVisible()
+  expect(state.operations.filter((row) => row.op === 'connect-revoke').map(row => row.args)).toEqual([{ deviceId }, { deviceId }])
 })
 
 test('chat transfer progress, verified receipt, stale events, and reload', async ({ page }) => {

@@ -7,7 +7,7 @@ license = "Apache-2.0"
 license-files = ["LICENSE"]
 authors = [{ name = "Artificial Intelligence Advancement Initiative Inc." }]
 name = "aixand-suite-connect"
-version = "0.1.0a2"
+version = "0.1.0a3"
 description = "Private device file transfers, project tests, and remote Codex chats for Aixand Suite"
 requires-python = ">=3.11"
 dependencies = []

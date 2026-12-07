@@ -141,6 +141,7 @@ export class AgentsGateway
               'connect-configure',
               'connect-pair',
               'connect-forget',
+              'connect-revoke',
               'connect-send',
               'connect-cancel',
               'create-profile',

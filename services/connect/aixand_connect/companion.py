@@ -18,7 +18,7 @@ import time
 from urllib.parse import unquote, urlsplit, parse_qs
 import uuid
 
-from .protocol import CHUNK, MAX_FILE, PORT, ConnectError, address, filename, identifier
+from .protocol import CHUNK, MAX_FILE, PORT, ConnectError, ConnectHTTPError, address, filename, identifier
 
 
 def digest(value):
@@ -64,6 +64,16 @@ class Receiver:
         self.root = private_directory(directory)
         self.staging = private_directory(self.root / ".aixand-connect")
         state = private_directory(state)
+        protect_state = None
+        if os.name == "nt":
+            try:
+                from aixand_filesystem import private_path
+            except ModuleNotFoundError as error:
+                if error.name != "aixand_filesystem":
+                    raise
+            else:
+                private_path(state)
+                protect_state = private_path
         self.state_lock = StateLock(state)
         self.lock = threading.RLock()
         self.active = {}
@@ -71,6 +81,10 @@ class Receiver:
         path = state / "receiver.sqlite3"
         if path.is_symlink():
             raise ConnectError("Receiver database cannot be a link")
+        if protect_state:
+            if not path.exists():
+                path.touch()
+            protect_state(path)
         self.db = sqlite3.connect(path, check_same_thread=False)
         path.chmod(0o600)
         self.db.execute("PRAGMA synchronous=FULL")
@@ -111,13 +125,13 @@ class Receiver:
 
     def pairing_code(self):
         code = secrets.token_urlsafe(32)
-        with self.lock:
-            self.set_config("pair_hash", digest(code))
-            self.set_config("pair_expiry", str(time.time() + 600))
+        with self.lock, self.db:
+            self.db.executemany("INSERT OR REPLACE INTO config VALUES (?,?)",
+                                (("pair_hash", digest(code)), ("pair_expiry", str(time.time() + 600))))
         return code
 
     def pair(self, code, token):
-        if not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
+        if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
             raise ConnectError("Invalid pairing credential")
         with self.lock:
             if self.active:
@@ -125,10 +139,27 @@ class Receiver:
             if (time.time() > float(self.config("pair_expiry") or 0)
                     or not hmac.compare_digest(digest(code), self.config("pair_hash") or "")):
                 raise ConnectError("Pairing code expired or was already used; run the companion with --pair again")
+            token_hash = digest(token)
+            if hmac.compare_digest(token_hash, self.config("revoked_token_hash") or ""):
+                raise ConnectError("Use a new pairing credential")
             with self.db:
-                self.db.execute("INSERT OR REPLACE INTO config VALUES ('token_hash', ?)", (digest(token),))
+                self.db.execute("INSERT OR REPLACE INTO config VALUES ('token_hash', ?)", (token_hash,))
                 self.db.execute("DELETE FROM config WHERE key IN ('pair_hash', 'pair_expiry')")
         return self.info()
+
+    def revoke(self, token, instance_id):
+        token_hash = digest(token)
+        with self.lock:
+            active = hmac.compare_digest(token_hash, self.config("token_hash") or "")
+            if not active and not hmac.compare_digest(token_hash, self.config("revoked_token_hash") or ""):
+                raise ConnectHTTPError(401, "Device authentication failed")
+            if identifier(instance_id) != self.instance:
+                raise ConnectHTTPError(409, "The companion identity changed")
+            if active:
+                with self.db:
+                    self.db.execute("INSERT OR REPLACE INTO config VALUES ('revoked_token_hash', ?)", (token_hash,))
+                    self.db.execute("DELETE FROM config WHERE key IN ('token_hash', 'pair_hash', 'pair_expiry')")
+        return {"instanceId": self.instance, "revoked": True}
 
     def authorized(self, token):
         expected = self.config("token_hash")
@@ -137,7 +168,8 @@ class Receiver:
     def info(self):
         return {"protocol": 1, "instanceId": self.instance, "receiveDir": str(self.root),
                 "os": platform.system(), "maxBytes": self.max_bytes,
-                "capabilities": {"files": True, "codex": bool(self.codex), "projectSnapshots": bool(self.projects), "managerDiscovery": True}}
+                "capabilities": {"files": True, "codex": bool(self.codex), "projectSnapshots": bool(self.projects),
+                                 "managerDiscovery": True, "managedChat": bool(self.codex)}}
 
     def get(self, key):
         with self.lock:
@@ -299,12 +331,17 @@ class Handler(BaseHTTPRequestHandler):
         token = self.headers.get("Authorization", "").removeprefix("Bearer ")
         if self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length", [])) > 1:
             return self.reply(400, {"error": "Expected one fixed Content-Length"})
-        if self.command == "POST" and self.path == "/v1/pair":
+        if self.path == "/v1/pair" and self.command in ("POST", "DELETE"):
             size = int(self.headers.get("Content-Length", "0"))
             if not 1 <= size <= 2048:
                 raise ConnectError("Invalid pairing request")
             body = json.loads(self.rfile.read(size))
-            return self.reply(200, receiver.pair(token, body["token"]))
+            field = "token" if self.command == "POST" else "instanceId"
+            if not isinstance(body, dict) or set(body) != {field}:
+                raise ConnectError("Invalid pairing request")
+            if self.command == "DELETE":
+                return self.reply(200, receiver.revoke(token, body[field]))
+            return self.reply(200, receiver.pair(token, body[field]))
         if not receiver.authorized(token):
             return self.reply(401, {"error": "Device authentication failed; pair this companion again"})
         if self.command == "GET" and self.path == "/v1/info":
@@ -414,6 +451,11 @@ class Handler(BaseHTTPRequestHandler):
     def run_request(self):
         try:
             self.dispatch()
+        except ConnectHTTPError as error:
+            try:
+                self.reply(error.status, {"error": str(error)})
+            except OSError:
+                pass
         except (ValueError, KeyError, TypeError, UnicodeError) as error:
             try:
                 self.reply(400, {"error": str(error) if isinstance(error, ConnectError) else "Invalid request"})
@@ -454,7 +496,7 @@ def main():
                             project_roots=args.project_root, codex_executable=args.codex, manager_python=args.manager_python)
         server = Server((address(args.bind), args.port), receiver)
         if args.pair or not receiver.config("token_hash"):
-            print("Pairing code (enter only in Suite Settings → Devices): " + receiver.pairing_code(), flush=True)
+            print("Pairing code (enter only under Devices in Suite Settings): " + receiver.pairing_code(), flush=True)
         print(f"Aixand Connect listening on {args.bind}:{args.port}; receiving in {receiver.root}", flush=True)
         try:
             server.serve_forever()

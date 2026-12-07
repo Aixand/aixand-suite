@@ -43,7 +43,8 @@ def _workspace_has_data(path):
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         # Ignore default settings initialized when an empty workspace is opened.
-        for table in ("projects", "chats", "suite_sdk_chats", "deleted_chats", "operations"):
+        for table in ("projects", "chats", "suite_sdk_chats", "deleted_chats", "operations",
+                      "connect_settings", "connect_devices", "connect_revocations", "connect_transfers"):
             if table in tables and db.execute('SELECT 1 FROM "' + table + '" LIMIT 1').fetchone():
                 return True
     return False

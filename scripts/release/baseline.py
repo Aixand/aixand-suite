@@ -8,6 +8,7 @@ import sys
 
 from artifacts import canonical, digest_file
 from components import inventory, require
+from connect_payload import MANAGED
 
 
 def record(root, runtime, role, target):
@@ -19,6 +20,7 @@ def record(root, runtime, role, target):
                    ("bin/aixand-workflow-bridge" + (".exe" if target.startswith("windows-") else ""), "bin/aixand-workflow-bridge" + (".exe" if target.startswith("windows-") else ""))],
         "web": [("web", "")], "vox": [("voice/python", "python")], "connect": [("connect/companion.pyz", "companion.pyz")],
     }
+    scopes["connect"].extend(("connect/" + name, name) for name in MANAGED if (runtime / "connect" / name).is_file())
     components = {}
     for component, paths in scopes.items():
         if component == "web" and role == "server":

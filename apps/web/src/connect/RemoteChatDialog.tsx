@@ -25,6 +25,8 @@ export function RemoteChatDialog({ open, onOpenChange, agents, initialDevice = '
   const descriptionId = useId()
   const api = useRef(agents); api.current = agents
   const [devices, setDevices] = useState<Device[]>([])
+  const [remoteAvailable, setRemoteAvailable] = useState<boolean | null>(null)
+  const [managedOnly, setManagedOnly] = useState(false)
   const [deviceId, setDeviceId] = useState(initialDevice)
   const [cwd, setCwd] = useState('')
   const [permission, setPermission] = useState<PermissionMode>('workspace-write')
@@ -42,7 +44,10 @@ export function RemoteChatDialog({ open, onOpenChange, agents, initialDevice = '
     let alive = true
     void api.current.request<ConnectStatus>('connect-devices').then((result) => {
       if (alive) {
-        setDevices(result.devices ?? [])
+        const available = result.remoteOperationsAvailable !== false || result.managedChatAvailable === true
+        setManagedOnly(result.managedChatAvailable === true && result.remoteOperationsAvailable === false)
+        setRemoteAvailable(available)
+        setDevices(available ? result.devices ?? [] : [])
         if (initialDevice && !attempt) setDeviceId(initialDevice)
       }
     }).catch((cause: Error) => { if (alive) setError(cause.message) })
@@ -50,7 +55,7 @@ export function RemoteChatDialog({ open, onOpenChange, agents, initialDevice = '
   }, [open, connected, initialDevice, attempt])
   useEffect(() => {
     setCodex(null)
-    if (!open || !connected || !deviceId) return
+    if (!open || !connected || remoteAvailable !== true || !deviceId) return
     let alive = true
     setChecking(true); setError('')
     void api.current.request<CodexStatus>('connect-codex-inspect', { deviceId }).then((result) => {
@@ -58,22 +63,23 @@ export function RemoteChatDialog({ open, onOpenChange, agents, initialDevice = '
     }).catch((cause: Error) => { if (alive) setError(cause.message) })
       .finally(() => { if (alive) setChecking(false) })
     return () => { alive = false }
-  }, [open, connected, deviceId])
+  }, [open, connected, deviceId, remoteAvailable])
 
   const managerDiscovery = devices.find((device) => device.id === deviceId)?.capabilities?.managerDiscovery
+  const deviceSupportsChat = (device: Device) => managedOnly ? device.capabilities?.managedChat : device.capabilities?.codex
   useEffect(() => {
     setManagers(null); setManagerError('')
     if (!attempt) setRemoteProfile('auto')
-    if (!open || !connected || !deviceId || !managerDiscovery) return
+    if (!open || !connected || remoteAvailable !== true || !deviceId || !managerDiscovery) return
     let alive = true
     void api.current.request<DeviceManagers>('connect-managers-inspect', { deviceId }).then((result) => {
       if (alive) setManagers(result)
     }).catch((cause: Error) => { if (alive) setManagerError(cause.message) })
     return () => { alive = false }
-  }, [open, connected, deviceId, managerDiscovery, attempt])
+  }, [open, connected, deviceId, managerDiscovery, attempt, remoteAvailable])
 
   async function submit() {
-    if (busy || !connected || !deviceId || !cwd.trim()) return
+    if (busy || !connected || remoteAvailable !== true || !deviceId || !cwd.trim()) return
     setBusy(true); setError('')
     try {
       let operation = attempt
@@ -103,25 +109,26 @@ export function RemoteChatDialog({ open, onOpenChange, agents, initialDevice = '
         </div>
         <div className="bbb-dialog__body">
           <form className="form-stack command-project-form" onSubmit={(event) => { event.preventDefault(); void submit() }}>
-            <Select label="Run on device" variant={fieldVariant} value={deviceId} disabled={busy || Boolean(attempt) || !connected}
-              options={devices.map((device) => ({ id: device.id, label: `${device.name}${device.status !== 'ready' ? ' · unavailable' : device.capabilities?.codex ? '' : ' · file transfer only'}`,
-                disabled: device.status !== 'ready' || !device.capabilities?.codex }))}
+            <Select label="Run on device" variant={fieldVariant} value={deviceId} disabled={busy || Boolean(attempt) || !connected || remoteAvailable !== true}
+              options={devices.map((device) => ({ id: device.id, label: `${device.name}${device.status !== 'ready' ? ' · unavailable' : deviceSupportsChat(device) ? '' : ' · Chat unavailable'}`,
+                disabled: device.status !== 'ready' || !deviceSupportsChat(device) }))}
               onChange={setDeviceId} />
-            {!devices.length && <p>Pair a device in Settings → Devices to start a remote chat.</p>}
+            {remoteAvailable === false && <p role="status">Remote Chat is unavailable on this Server.</p>}
+            {remoteAvailable === true && !devices.length && <p>Pair a device in Settings → Devices to start a remote chat.</p>}
             {checking && <p role="status">Checking Codex on the device…</p>}
-            {codex && <p role="status">{codex.authenticated ? `${codex.version ?? 'Codex'} · Signed in on device` : codex.error ?? 'Sign in to Codex on the device first.'}</p>}
+            {codex && !managedOnly && <p role="status">{codex.authenticated ? `${codex.version ?? 'Codex'} · Signed in on device` : codex.error ?? 'Sign in to Codex on the device first.'}</p>}
             {deviceId && <Select label="Codex configuration on device" variant={fieldVariant} value={remoteProfile}
               disabled={busy || Boolean(attempt)}
-              options={[{ id: 'auto', label: 'Auto · Agent Manager policy', disabled: !managers?.managedCodex }, { id: 'direct', label: 'Direct Codex · native login' }, ...(managers?.profiles ?? []).map((profile) => ({
+              options={[{ id: 'auto', label: 'Auto · Agent Manager policy', disabled: !managers?.managedCodex }, ...(!managedOnly ? [{ id: 'direct', label: 'Direct Codex · native login' }] : []), ...(managers?.profiles ?? []).map((profile) => ({
                 id: `profile:${profile.profile}`, label: `Agent Manager · ${profile.profile}`, disabled: !managers?.managedCodex,
               }))]}
               onChange={setRemoteProfile} />}
             {managerDiscovery && !managers && !managerError && <p role="status">Checking managers on the device…</p>}
             {managerError && <p>{managerError}</p>}
             {managers && <details><summary>Device manager details</summary><ManagerInventory value={managers} /></details>}
-            {remoteProfile === 'auto' && <p>Agent Manager selects the eligible account with the most weekly allowance remaining on this device. The chat keeps that account.</p>}
+            {remoteProfile === 'auto' && <p>Agent Manager selects a profile on this device. The chat keeps that profile.</p>}
             {remoteProfile.startsWith('profile:') && <p>Uses the {remoteProfile.slice(8)} native environment on this device.</p>}
-            {deviceId && !managerDiscovery && <p>Auto requires Agent Manager and an updated companion. Select Direct Codex to use this device’s native login.</p>}
+            {deviceId && !managerDiscovery && <p>{managedOnly ? 'Managed Chat requires an updated companion with Agent Manager and Conversation Manager.' : 'Auto requires Agent Manager and an updated companion. Select Direct Codex to use this device’s native login.'}</p>}
             <TextField variant={fieldVariant} label="Project directory on device" value={cwd} maxLength={4096} required disabled={busy || Boolean(attempt)}
               placeholder="~/dev/my-project" onChange={(event) => setCwd(event.target.value)} />
             {codex?.roots?.length ? <p className="settings-help">Project roots: {codex.roots.join(', ')}</p> : null}

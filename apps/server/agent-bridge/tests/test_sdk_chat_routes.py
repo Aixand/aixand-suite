@@ -371,6 +371,82 @@ class SuiteSdkChatRoutes(unittest.IsolatedAsyncioTestCase):
             )
         self.tmp.cleanup()
 
+    async def test_connect_device_registry_is_routed_without_starting_remote_work(self):
+        if importlib.util.find_spec('aixand_connect') is None:
+            self.skipTest('Aixand Connect is missing from the test environment')
+        self.assertEqual(await self.chats.execute('connect-devices', {}), {
+            'configured': False, 'apiUrl': 'https://api.netbird.io/api', 'inventoryError': None,
+            'devices': [], 'remoteOperationsAvailable': False, 'managedChatAvailable': True,
+        })
+        self.assertFalse(self.launches)
+        with self.assertRaisesRegex(ConversationError, 'unavailable'):
+            await self.chats.execute('connect-send', {})
+
+    @unittest.skipUnless(os.name == 'posix', 'Managed Connect runs on POSIX')
+    async def test_remote_native_chat_approval_cancel_and_reopen(self):
+        if importlib.util.find_spec('aixand_connect') is None:
+            self.skipTest('Aixand Connect is missing from the test environment')
+        from threading import Thread
+        from aixand_connect.companion import Receiver, Server
+        from aixand_connect.service import Connect
+
+        root = self.root
+        source = BRIDGE.parents[2] / 'services/connect/tests/fake_codex.py'
+        exe = root / 'codex'
+        exe.write_text(f'#!{sys.executable}\n' + source.read_text())
+        exe.chmod(0o700)
+        project = root / 'project'
+        project.mkdir()
+        (root / '.codex').mkdir()
+        config = root / 'remote.toml'
+        config.write_text(f'[providers.codex]\nexecutable={json.dumps(str(exe))}\n')
+        async def cleanup_worker():
+            path = receiver.managers.store / (chat_id + '.json')
+            if path.exists():
+                reference = json.loads(path.read_text()).get('sessionRef')
+                if reference:
+                    client = ConversationClient(receiver.managers.store / 'conversations' / chat_id)
+                    await client.terminate_runtime(reference['recovery']['connection_ref']['runtime_ref'], operation_id='cleanup')
+
+        with patch.dict(os.environ, HOME=str(root), AGENT_MANAGER_CONFIG=str(config), AGENT_MANAGER_HOME=str(root / 'remote-agents')):
+            receiver = Receiver(root / 'companion', root / 'received', project_roots=[project],
+                                codex_executable=str(exe), manager_python=sys.executable)
+            server = Server(('127.0.0.1', 0), receiver)
+            thread = Thread(target=server.serve_forever)
+            thread.start()
+            peer = dict(id='fixture', name='Remote fixture', ip='127.0.0.1', connected=True)
+            chat_id = str(uuid.uuid4())
+            try:
+                self.chats.device_connections = Connect(self.chats.db, self.events.append, self.chats.get,
+                                                        peers_fetch=lambda *_: [peer], allow_loopback=True)
+                await self.chats.execute('connect-configure', dict(apiUrl='https://example.test/api', token='fixture-api-token'))
+                pair = await self.chats.execute('connect-pair', dict(key=str(uuid.uuid4()), peerId=peer['id'],
+                    name=peer['name'], port=server.server_port, code=receiver.pairing_code()))
+                await self.chats.execute('chat-create', dict(key=chat_id, deviceId=pair['id'], mode='chat', profile=None,
+                    cwd=str(project), profileSelection={'mode': 'specific', 'profile': 'default'}))
+                session = self.chats.get(chat_id)['remoteSessionId']
+                send = dict(chatId=chat_id, key=str(uuid.uuid4()), text='approval please')
+                await self.chats.execute('chat-send', send)
+                pending = await self.chats.execute('chat-open', dict(chatId=chat_id))
+                self.assertEqual(pending['status'], 'waiting')
+                await self.chats.execute('chat-answer', dict(chatId=chat_id, key=str(uuid.uuid4()),
+                    requestId=pending['requests'][0]['requestId'], decision='accept'))
+                reply = await self.chats.execute('chat-open', dict(chatId=chat_id))
+                self.assertTrue(any(str(project) in item['text'] for item in reply['items']))
+                replayed = await self.chats.execute('chat-send', send)
+                self.assertEqual(sum(item['text'] == send['text'] for item in replayed['items']), 1)
+                await self.chats.execute('chat-send', dict(chatId=chat_id, key=str(uuid.uuid4()), text='slow task'))
+                stopped = await self.chats.execute('chat-interrupt', dict(chatId=chat_id, key=str(uuid.uuid4())))
+                self.assertEqual(stopped['status'], 'cancelled')
+                self.assertEqual(self.chats.get(chat_id)['remoteSessionId'], session)
+                self.assertFalse(self.launches)
+            finally:
+                await cleanup_worker()
+                await asyncio.to_thread(server.shutdown)
+                thread.join()
+                server.server_close()
+                receiver.close()
+
     async def create(self, **extra):
         return await self.chats.execute(
             "chat-create",

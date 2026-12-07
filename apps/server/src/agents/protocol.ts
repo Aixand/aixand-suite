@@ -257,6 +257,7 @@ export const agentsRequestSchema = z.union([
   request('connect-pair', { key, peerId: z.string().min(1).max(128), name: z.string().trim().min(1).max(128),
     port: z.number().int().min(1).max(65535).optional(), code: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }),
   request('connect-forget', { deviceId: key }),
+  request('connect-revoke', { deviceId: key }),
   request('connect-transfers', { chatId: chatId.optional() }),
   request('connect-send', { key, chatId, deviceId: key, path: cwd, name: z.string().min(1).max(200).optional() }),
   request('connect-cancel', { transferId: key, chatId: chatId.optional() }),

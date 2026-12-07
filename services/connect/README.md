@@ -2,11 +2,11 @@
 
 Paired-device transfer and receiving-side execution components for Aixand Suite.
 
-**Current status:** the companion and sender libraries exist, but current Server dispatch lacks legacy Connect handlers. Read [implementation status](docs/reference/status.md) before attempting UI workflows.
+**Current status:** Suite can pair, inspect, and revoke a companion and use a managed Codex profile on Linux, macOS, and Windows. See [implementation status](docs/reference/status.md) for platform verification, supported Chat operations, and transfer routing.
 
 ## When to use Connect
 
-Connect supplies paired receiver, transfer and remote-execution building blocks. The receiver owns execution and files. Current Suite Connect handlers are absent; UI schemas and companion implementations do not establish end-to-end availability. Connect is separate from [Client-to-Server access](../../docs/guides/remote-access.md).
+Connect supplies paired receiver, transfer and remote-execution building blocks. The receiver owns execution and files. The current Server exposes device management through the authenticated agents gateway. [Client-to-Server access](../../docs/guides/remote-access.md) covers connecting to the Suite workspace itself.
 
 [Read the guide](docs/README.md).
 
@@ -24,13 +24,13 @@ After Server integration is restored, compare a disposable file with the receive
 
 ## Remote Codex chats
 
-Prepare the receiver's Codex login and project roots. Current Suite remote-chat routing is unavailable; Windows native execution remains unverified.
+Prepare a Codex profile and project roots on the receiver. Suite uses the receiver's Agent Manager and Conversation Manager to start and reopen the chat.
 
 [Read the guide](docs/development/setup.md#configure-direct-codex).
 
 ## Managers on connected devices
 
-Use an explicit interpreter where needed; follow the managed conversation contract for immutable ownership and no fallback.
+The managed bundle provides a private interpreter with Agent Manager and Conversation Manager. A source or zipapp setup can select an explicit interpreter with compatible packages.
 
 [Read the guide](docs/development/setup.md#configure-a-manager-interpreter).
 

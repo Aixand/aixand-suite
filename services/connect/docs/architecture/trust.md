@@ -28,7 +28,11 @@ sequenceDiagram
 | Sender retry | Save before contact; same `pairKey` can reuse previous token; failed pairing can leave an unpaired device record |
 | Identity pinning | Verify protocol 1, instance UUID, exact receiving directory and nonnegative integer `maxBytes` before sending/recovery |
 | Device capacity | At most 16 paired registry entries; case-insensitive unique labels; address changes require pairing again |
-| Forget | Removes outbound registry entry only; active/uncertain transfers block it; receiver credential revocation requires re-pairing |
+| Revoke access | `DELETE /v1/pair` authenticates the existing credential and checks the saved receiver instance. The receiver invalidates the credential and returns a receipt. Suite deletes its local credential only after verifying that receipt |
+| Retry revocation | The receiver retains the last revoked credential hash for confirming a missed response. A retry leaves any newer pairing intact |
+| Remove unfinished pairing | Suite confirms that the receiver rejects the saved credential. If the receiver already accepted it, Suite records the pairing so the user can revoke it |
+
+Revocation rejects subsequent requests carrying the old credential. Work that the receiver already accepted can finish.
 
 ## Network and filesystem constraints
 

@@ -15,7 +15,7 @@ import shutil
 import sys
 
 PACKAGES = {
-    "agent": ("agent-manager", "agent_manager"),
+    "agent": ("aixand-agent-manager", "agent_manager"),
     "conversation": ("aixand-conversation-manager", "conversation_manager"),
     "mcp": ("aixand-mcp-manager", "mcp_manager"),
     "prompt": ("aixand-prompt-manager", "prompt_manager"),
@@ -59,8 +59,6 @@ async def inventory():
             for name in ("start_conversation", "attach_conversation", "operation")
         ):
             raise ValueError()
-        if os.name != "posix":
-            raise ValueError()
         diagnostic = (
             "Check Agent Manager configuration and Codex profiles on this device"
         )
@@ -85,13 +83,7 @@ async def inventory():
                 "Install the configured Codex executable and configure a profile on this device"
             )
     except Exception:
-        result["reason"] = (
-            diagnostic
-            if os.name == "posix"
-            else (
-                "Managed remote conversations currently require a POSIX device; direct Codex remains available"
-            )
-        )
+        result["reason"] = diagnostic
     return result
 
 
@@ -179,12 +171,13 @@ def choose_profile(manager, policy):
 
 def save_record(path, row):
     import tempfile
-    from aixand_filesystem import private_directory
+    from aixand_filesystem import private_directory, secure_file
 
     private_directory(path.parent)
     descriptor, temporary = tempfile.mkstemp(dir=path.parent)
     try:
         with os.fdopen(descriptor, "w") as stream:
+            secure_file(stream)
             json.dump(row, stream)
             stream.flush()
             os.fsync(stream.fileno())
@@ -228,6 +221,26 @@ async def inspect_operation(client, operation_id):
         )
 
 
+async def history_page(client, session, args):
+    from .codex import bounded
+    from .protocol import MAX_JSON
+
+    page = await client.history(session, cursor=args['cursor'], limit=args['limit'])
+    entries, size, cursor = [], 0, args['cursor']
+    for entry in page['entries']:
+        entry = {key: entry[key] for key in ('kind', 'event_id', 'turn_id', 'payload', 'history_cursor') if key in entry}
+        length = len(json.dumps(entry).encode())
+        if length > MAX_JSON // 4:
+            entry['payload'] = bounded(entry.get('payload') or {})
+            length = len(json.dumps(entry).encode())
+        if entries and size + length > MAX_JSON // 2:
+            break
+        entries.append(entry)
+        cursor = entry['history_cursor']
+        size += length
+    return dict(entries=entries, cursor=cursor, has_more=page['has_more'] or len(entries) < len(page['entries']))
+
+
 def adopt(row, reference):
     connection = reference["recovery"]["connection_ref"]
     row.update(
@@ -241,7 +254,7 @@ def adopt(row, reference):
 async def operation(body):
     from agent_manager import Manager
     from conversation_manager import ConversationClient, ConversationError
-    from aixand_filesystem import lock_file, private_directory
+    from aixand_filesystem import lock_file, private_directory, secure_file
     from .protocol import identifier
 
     key = identifier(body["id"])
@@ -256,10 +269,11 @@ async def operation(body):
         config=str(manager.configuration_source.resolve()),
     )
     conversation = None
+    private_directory(root)
     private_directory(root / ".locks")
     try:
         with (root / ".locks" / (key + ".lock")).open("a") as stream:
-            os.chmod(stream.name, 0o600)
+            secure_file(stream)
             lock_file(stream, blocking=True)
             row = json.loads(path.read_text()) if path.exists() else None
             if row and row.get("binding") != binding:
@@ -388,8 +402,25 @@ async def operation(body):
                 raise ValueError(
                     "Session creation is unconfirmed; inspect its saved operation"
                 )
-            conversation = await client.attach_conversation(row["sessionRef"])
+            session = row["sessionRef"]
+            if method == "history_page":
+                return await history_page(client, session, args)
+            if method == "turn_result":
+                return await client.turn_result(session, args["turnId"])
+            conversation = await client.attach_conversation(session)
             session = conversation.reference
+            if method in ("chat_state", "chat_view"):
+                state = await conversation.state()
+                state.pop("session_ref", None)
+                state.pop("queue", None)
+                state["session_id"] = session["session_id"]
+                if method == "chat_state":
+                    return state
+                configuration, commands, capabilities = await asyncio.gather(
+                    conversation.configuration(), conversation.commands(), conversation.capabilities(),
+                )
+                return dict(state=state, settings=remote_configuration(configuration),
+                            commands=remote_commands(commands), capabilities=capabilities)
             if method == "capabilities":
                 return await conversation.capabilities()
             if method == "configuration":

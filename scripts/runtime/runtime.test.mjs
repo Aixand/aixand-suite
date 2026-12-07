@@ -156,9 +156,13 @@ test('managed service deployment survives a daemon with an older environment', a
     await writeFile(join(root, 'manifest.json'), JSON.stringify({ role: 'server' }))
     for (const transport of ['loopback', 'https-proxy']) {
       const origin = transport === 'loopback' ? 'http://127.0.0.1:18753' : 'https://suite.example'
+      const managedConnect = join(root, 'artifacts', 'managed-linux.tar.gz')
+      const managedMacos = join(root, 'artifacts', 'managed-macos.tar.gz')
+      const managedWindows = join(root, 'artifacts', 'managed-windows.zip')
       const parent = configuration(root, { HOME: '/users/alice', AIXAND_PRODUCTION_TRANSPORT: transport,
         AIXAND_PRODUCTION_ORIGINS: origin, AIXAND_PRODUCTION_TRUST_PROXY: transport === 'loopback' ? '' : '127.0.0.1',
-        AIXAND_SKIP_PATH_REGISTRATION: '1' })
+        AIXAND_SKIP_PATH_REGISTRATION: '1', AIXAND_CONNECT_MANAGED_LINUX_X64: managedConnect,
+        AIXAND_CONNECT_MANAGED_MACOS_ARM64: managedMacos, AIXAND_CONNECT_MANAGED_WINDOWS_X64: managedWindows })
       const args = deploymentArguments(parent)
       const daemon = { HOME: '/users/alice', AIXAND_PRODUCTION_TRANSPORT: 'loopback', AIXAND_PRODUCTION_ORIGINS: 'http://localhost:8753' }
       for (let i = 0; i < args.length; i += 2) {
@@ -171,6 +175,9 @@ test('managed service deployment survives a daemon with an older environment', a
       assert.equal(child.env.AIXAND_PRODUCTION_TRANSPORT, transport)
       assert.equal(child.env.AIXAND_PRODUCTION_TRUST_PROXY, parent.env.AIXAND_PRODUCTION_TRUST_PROXY)
       assert.equal(child.env.AIXAND_SKIP_PATH_REGISTRATION, '1')
+      assert.equal(child.env.AIXAND_CONNECT_MANAGED_LINUX_X64, managedConnect)
+      assert.equal(child.env.AIXAND_CONNECT_MANAGED_MACOS_ARM64, managedMacos)
+      assert.equal(child.env.AIXAND_CONNECT_MANAGED_WINDOWS_X64, managedWindows)
     }
   } finally { await rm(root, { recursive: true, force: true }) }
 })

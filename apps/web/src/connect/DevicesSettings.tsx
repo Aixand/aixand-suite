@@ -12,6 +12,7 @@ import type { ChatSnapshot } from '../chats/model'
 import { BackgroundWork } from './BackgroundWork'
 import { SettingsHelp } from '../settings/SettingsHelp'
 import { workspaceFetch } from '../auth/transport'
+import { ManagedCompanionSetup } from './ManagedCompanionSetup'
 
 export function DevicesSettings({ agents, active = true }: { agents: AgentsModel; active?: boolean }) {
   const fieldVariant = useContentFieldVariant()
@@ -35,13 +36,15 @@ export function DevicesSettings({ agents, active = true }: { agents: AgentsModel
   const menuTrigger = useRef<HTMLButtonElement>(null)
   const pairing = useRef<{ signature: string; key: string } | null>(null)
   const connected = agents.status === 'connected'
+  const remoteOperations = settings !== null && settings.remoteOperationsAvailable !== false
+  const managedChat = settings?.managedChatAvailable === true
 
   useEffect(() => {
     if (!active) setDialog(null)
   }, [active])
 
   useEffect(() => {
-    if (!connected) return
+    if (!connected || !active) return
     let alive = true
     let pending = false
     const refresh = async () => {
@@ -59,7 +62,7 @@ export function DevicesSettings({ agents, active = true }: { agents: AgentsModel
     void refresh()
     const timer = setInterval(() => { void refresh() }, 15000)
     return () => { alive = false; clearInterval(timer) }
-  }, [connected])
+  }, [connected, active])
 
   async function action(work: () => Promise<void>) {
     if (busy) return
@@ -91,8 +94,8 @@ export function DevicesSettings({ agents, active = true }: { agents: AgentsModel
       <Button type="submit" size="sm" disabled={!connected || busy || !token.trim()} loading={busy}>Save NetBird connection</Button>
     </form>
 
-  const pairingForm = <div className="connect-pairing">
-      <Accordion items={[{ id: 'companion-help', title: 'Companion setup', content: <div className="settings-detail-copy">
+  const companionSetup = <Accordion items={[{ id: 'companion-help', title: 'Companion setup', content: <div className="settings-detail-copy">
+      <ManagedCompanionSetup ip={peer?.ip} />
       <div className="connect-row">
         <Button variant="ghost" size="sm" disabled={busy} onPress={() => { void action(async () => {
           const response = await workspaceFetch('/api/connect/companion', { credentials: 'same-origin', cache: 'no-store' })
@@ -111,6 +114,8 @@ export function DevicesSettings({ agents, active = true }: { agents: AgentsModel
         <li>Keep the companion running while receiving files.</li>
       </ol>
       </div> }]} />
+
+  const pairingForm = <div className="connect-pairing">
       <Button variant="secondary" disabled={busy || !connected} onPress={() => { void action(async () => {
         const result = await agents.request<{ peers: Peer[] }>('connect-peers'); setPeers(result.peers)
         if (!result.peers.length) setNotice('No supported IPv4 peers found in this NetBird account.')
@@ -143,7 +148,9 @@ export function DevicesSettings({ agents, active = true }: { agents: AgentsModel
       trigger={<Button hidden style={{ display: 'none' }}>Open device setup</Button>}
       title={showingConnection ? 'Connect NetBird' : 'Add device'}
       description={showingConnection ? 'Connect your NetBird network to add computers.' : 'Choose a computer and enter its companion’s pairing code.'}>
-      {showingConnection ? connectionForm : pairingForm}
+      {showingConnection && connectionForm}
+      {dialog === 'pairing' && companionSetup}
+      {!showingConnection && pairingForm}
       {!connected && <p role="status">Reconnect to manage devices.</p>}
       {error && <p role="alert">{error}</p>}
       {notice && <p role="status">{notice}</p>}
@@ -165,8 +172,11 @@ export function DevicesSettings({ agents, active = true }: { agents: AgentsModel
         {devices.map(device => <Disclosure className="connect-row-item connect-device-row" key={device.id}>
           <ListRow label={device.name} description={device.os || 'Paired computer'} leading={<Icon name="monitor" />}
             trailing={<div className="connect-row-actions">
-              <Badge tone={device.status === 'ready' ? 'success' : device.status === 'offline' ? 'neutral' : 'warning'}>{device.status === 'ready' ? 'Ready to receive' : device.status === 'offline' ? 'Offline' : device.status === 'pairing-required' ? 'Pairing required' : 'Companion unavailable'}</Badge>
-              {device.capabilities?.codex && <Tooltip content={`Start chat on ${device.name}`}><Button variant="ghost" size="sm" iconOnly aria-label={`Start chat on ${device.name}`} disabled={busy || !connected || device.status !== 'ready'} onPress={() => setRemoteDevice(device.id)}><Icon name="messages-square" /></Button></Tooltip>}
+              <Badge tone={device.status === 'ready' ? 'success' : device.status === 'offline' ? 'neutral' : 'warning'}>{{
+                ready: remoteOperations ? 'Ready to receive' : 'Connected', offline: 'Offline', 'pairing-required': 'Pairing required',
+                'revocation-pending': 'Revocation unconfirmed', unreachable: 'Companion unavailable',
+              }[device.status]}</Badge>
+              {(remoteOperations && device.capabilities?.codex || managedChat && device.capabilities?.managedChat) && <Tooltip content={`Start chat on ${device.name}`}><Button variant="ghost" size="sm" iconOnly aria-label={`Start chat on ${device.name}`} disabled={busy || !connected || device.status !== 'ready'} onPress={() => setRemoteDevice(device.id)}><Icon name="messages-square" /></Button></Tooltip>}
               <Button slot="trigger" variant="ghost" size="sm" iconOnly className="connect-details-trigger" aria-label={`Device details for ${device.name}`}><Icon name="chevron-down" /></Button>
             </div>} />
           {device.error && <p className="settings-note">{device.error}</p>}
@@ -175,27 +185,34 @@ export function DevicesSettings({ agents, active = true }: { agents: AgentsModel
               <div><dt>Address</dt><dd>{device.ip}:{device.port}</dd></div>
               {device.receiveDir && <div><dt>Receiving folder</dt><dd><code>{device.receiveDir}</code></dd></div>}
             </dl>
-            {!device.capabilities?.codex && <div className="connect-row"><span className="settings-note">Remote chats unavailable</span><SettingsHelp label="Remote chats">Update the companion and start it with --project-root "PROJECTS_FOLDER". Codex must be installed and signed in on that device.</SettingsHelp></div>}
-            {device.capabilities?.managerDiscovery ? <Accordion items={[{ id: 'managers', title: 'Managers on this device', content: <div className="settings-detail-copy">
+            {remoteOperations && !device.capabilities?.codex && <div className="connect-row"><span className="settings-note">Remote chats unavailable</span><SettingsHelp label="Remote chats">Update the companion and start it with --project-root "PROJECTS_FOLDER". Codex must be installed and signed in on that device.</SettingsHelp></div>}
+            {(remoteOperations || managedChat) && (device.capabilities?.managerDiscovery ? <Accordion items={[{ id: 'managers', title: 'Managers on this device', content: <div className="settings-detail-copy">
               <Button variant="secondary" size="sm" disabled={busy || !connected || device.status !== 'ready'} onPress={() => { void action(async () => {
                 const result = await agents.request<DeviceManagers>('connect-managers-inspect', { deviceId: device.id })
                 setManagers(current => ({ ...current, [device.id]: result }))
               }) }}>Check managers on {device.name}</Button>
               {managers[device.id] && <ManagerInventory value={managers[device.id]} />}
-            </div> }]} /> : <div className="connect-row"><span className="settings-note">Manager discovery unavailable</span><SettingsHelp label="Manager discovery">Update the companion to discover optional managers on this device.</SettingsHelp></div>}
-            {remove === device.id ? <div className="connect-row"><span>Remove this device from Suite?</span>
+            </div> }]} /> : <div className="connect-row"><span className="settings-note">Manager discovery unavailable</span><SettingsHelp label="Manager discovery">Update the companion to discover optional managers on this device.</SettingsHelp></div>)}
+            {remove === device.id ? <div className="connect-row"><span>{device.paired ? 'Revoke access on the companion and remove this device from Suite?' : 'Remove this unfinished pairing?'}</span>
               <Button variant="danger" size="sm" disabled={busy || !connected} onPress={() => { void action(async () => {
-                await agents.request('connect-forget', { deviceId: device.id }); setRemove(null); await refresh()
-              }) }}>Remove device</Button><Button variant="ghost" size="sm" onPress={() => setRemove(null)}>Keep device</Button></div>
-              : <Button variant="ghost" size="sm" disabled={busy || !connected} onPress={() => setRemove(device.id)}>Remove {device.name}</Button>}
+                const operation = device.paired ? 'connect-revoke' : 'connect-forget'
+                try { await agents.request(operation, { deviceId: device.id }) }
+                catch (cause) { await refresh().catch(() => {}); throw cause }
+                setRemove(null)
+                setDevices(rows => rows.filter(row => row.id !== device.id))
+                setNotice(device.paired ? `Access revoked for ${device.name}.` : `${device.name} removed.`)
+                await refresh()
+              }) }}>{device.paired ? 'Revoke access' : 'Remove device'}</Button><Button variant="ghost" size="sm" onPress={() => setRemove(null)}>Keep device</Button></div>
+              : <Button variant="ghost" size="sm" disabled={busy || !connected} onPress={() => setRemove(device.id)}>{device.paired ? `Revoke access to ${device.name}` : `Remove ${device.name}`}</Button>}
           </DisclosurePanel>
         </Disclosure>)}
         {settings && !devices.length && <p className="settings-note">No devices paired yet.</p>}
       </div>
+      {settings?.inventoryError && <p role="status">{settings.inventoryError}</p>}
       {!dialog && error && <p role="alert">{error}</p>}
       {!dialog && notice && <p role="status">{notice}</p>}
     </SettingsSection>
     </div>
-    <BackgroundWork agents={agents} devices={devices} />
+    {active && remoteOperations && <BackgroundWork agents={agents} devices={devices} />}
   </div>
 }
