@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, copyFileSync, writeFileSync, readFileSync, rmSync, chmodSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, copyFileSync, writeFileSync, readFileSync, rmSync, chmodSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -8,6 +8,7 @@ import { createServer as httpServer } from 'node:http'
 import { createServer as socketServer } from 'node:net'
 import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
+import { setTimeout as delay } from 'node:timers/promises'
 
 const execute = promisify(execFile)
 const source = dirname(fileURLToPath(import.meta.url))
@@ -25,6 +26,9 @@ async function fixture(t, { offline = false, externalCarrier = false } = {}) {
   mkdirSync(bin)
   mkdirSync(join(temp, 'carrier'))
   copyFileSync(join(source, 'dev.mjs'), join(root, 'scripts/dev.mjs'))
+  copyFileSync(join(source, 'dev-sources.mjs'), join(root, 'scripts/dev-sources.mjs'))
+  copyFileSync(join(source, 'dev-native.mjs'), join(root, 'scripts/dev-native.mjs'))
+  copyFileSync(join(source, 'dev-watch.mjs'), join(root, 'scripts/dev-watch.mjs'))
   copyFileSync(join(source, 'launch-service.mjs'), join(root, 'scripts/launch-service.mjs'))
   copyFileSync(join(source, 'stop.mjs'), join(root, 'scripts/stop.mjs'))
   const load = () => JSON.parse(readFileSync(stateFile, 'utf8'))
@@ -61,9 +65,14 @@ async function fixture(t, { offline = false, externalCarrier = false } = {}) {
   const webPort = await http('aixand-web')
   const runnerHome = join(temp, 'runner home')
   mkdirSync(runnerHome)
-  await listen(socketServer(socket => socket.on('data', () => socket.end(JSON.stringify({ ok: active('aixand-runner'), data: {
-    service: 'runner', capabilities: load().outdatedRunner ? {} : { workflow_graphs: [1, 2], chat_spawn_policy: [1] },
-  } }) + '\n'))), join(runnerHome, 'runner.sock'))
+  await listen(socketServer(socket => socket.on('data', chunk => {
+    const request = JSON.parse(chunk.toString())
+    const state = load()
+    const data = request.op === 'list' ? { jobs: state.jobs ?? [] } : {
+      service: 'runner', capabilities: state.outdatedRunner ? {} : { workflow_graphs: [1, 2], chat_spawn_policy: [1] },
+    }
+    socket.end(JSON.stringify({ ok: active('aixand-runner'), data }) + '\n')
+  })), join(runnerHome, 'runner.sock'))
   const fakeUc = join(bin, 'uc')
   writeFileSync(fakeUc, `#!/usr/bin/env node
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -72,8 +81,23 @@ const state = JSON.parse(readFileSync(stateFile))
 const args = process.argv.slice(2)
 const output = data => console.log(JSON.stringify(data))
 if (args.includes('daemon')) {
-  if (state.offline) process.exit(1)
-  output({ accepting_connections: true })
+  const operation = args[args.indexOf('daemon') + 1]
+  if (operation === 'start') {
+    state.offline = false
+    state.epoch = 'epoch-' + state.nextId++
+    state.actions.push({ op: 'daemon-start', home: process.env.UNDERCURRENT_HOME })
+    writeFileSync(stateFile, JSON.stringify(state))
+    output({ state: 'started', status: { accepting_connections: true, server_epoch: state.epoch } })
+  } else if (operation === 'stop') {
+    state.offline = true
+    for (const session of Object.values(state.sessions)) session.lifecycle.state = 'stopped'
+    state.actions.push({ op: 'daemon-stop', home: process.env.UNDERCURRENT_HOME })
+    writeFileSync(stateFile, JSON.stringify(state))
+    output({ state: 'stopped' })
+  } else {
+    if (state.offline) process.exit(1)
+    output({ accepting_connections: true, server_epoch: state.epoch || 'existing' })
+  }
 } else if (args.includes('group')) {
   const [op, name, member] = args.slice(args.indexOf('group') + 1)
   if (args.includes('--help')) output({})
@@ -135,6 +159,15 @@ if (args.includes('daemon')) {
   state.sessions[name] = { name, cwd, id: op === 'start' ? 'session-' + state.nextId++ : previous.id || 'existing-' + name,
     command: op === 'start' ? { program: args[args.indexOf('--') + 1], arguments: args.slice(args.indexOf('--') + 2) } : previous.command,
     profile, profile_binding: op === 'start' ? 'fixed' : previous.profile_binding, labels, health, lifecycle: { state: 'running' } }
+  if (name === 'aixand-server' && labels?.['suite.source']) {
+    const directory = cwd + '/../../.aixand/dev/'
+    const selection = JSON.parse(readFileSync(directory + 'sources.json'))
+    const agent = selection.sources['agent-manager']
+    if (agent) writeFileSync(directory + 'agent-bridge.json', JSON.stringify({
+      pid: Number(process.env.TEST_OWNER_PID), python: selection.python, version: 'fixture',
+      module: agent.path + '/agent_manager/__init__.py',
+    }))
+  }
   writeFileSync(stateFile, JSON.stringify(state))
   output({})
 } else if (args.includes('stop') || args.includes('clean')) {
@@ -164,17 +197,32 @@ else if (args.includes('stop') && state.systemdCarrier) {
 } else process.exit(2)
 `)
   chmodSync(join(bin, 'systemctl'), 0o755)
-  for (const command of ['carrier', 'runner', 'npm']) {
+  for (const command of ['carrier', 'npm']) {
     writeFileSync(join(bin, command), '#!/bin/sh\nexit 0\n')
     chmodSync(join(bin, command), 0o755)
   }
+  writeFileSync(join(bin, 'runner'), `#!/usr/bin/env node
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+const args = process.argv.slice(2)
+if (!args.includes('sdk-check')) process.exit(0)
+if (process.env.TEST_INCOMPATIBLE_RUNNER || JSON.parse(readFileSync(process.env.TEST_STATE)).incompatibleRunner) {
+  console.error('Runner is linked to Python 3.14, but the selected environment uses Python 3.12')
+  process.exit(1)
+}
+const config = JSON.parse(readFileSync(args[args.indexOf('--sdk-config') + 1]))
+const profile = JSON.parse(readFileSync(join(dirname(process.env.TEST_STATE), 'aixand-suite/.aixand/dev/sources.json')))
+const modules = Object.fromEntries(Object.values(profile.sources).map(item => [item.module, join(item.path, item.module, '__init__.py')]))
+console.log(JSON.stringify({ prefix: config.python_interpreter.prefix, bridge: config.connection.bridge,
+  home: config.connection.runtime_home, modules }))
+`, { mode: 0o755 })
   const sdkConfig = join(temp, 'sdk config.json')
   writeFileSync(sdkConfig, '{}')
   const carrierDb = join(temp, 'data with spaces', 'carrier;literal.db')
   writeFileSync(join(root, 'apps/server/.env'), `CARRIER_API_TOKEN=fixture-private-value\nCARRIER_USER_CREDENTIALS=${join(temp, 'user.json')}\nPORT=${serverPort}\nHOST=127.0.0.1\nCARRIER_URL=http://127.0.0.1:${carrierPort}\nCARRIER_DATABASE=${carrierDb}\nWORKFLOW_RUNNER_HOME=${runnerHome}\nWORKFLOW_SDK_CONFIG=${sdkConfig}\nAIXAND_WEB_PORT=${webPort}\nAIXAND_SERVE_TIMEOUT=1\n`)
   writeFileSync(join(root, 'apps/server/.env.production'), `AIXAND_PRODUCTION_PORT=${productionPort}\n`)
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(AGENTS?_|AGENT_MANAGER_|UNDERCURRENT_|WORKFLOW_|RUNNER_|SUITE_|CARRIER_|VOX_|AIXAND_|XDG_|PORT$|HOST$)/.test(key)))
-  Object.assign(env, { HOME: temp, PATH: `${bin}:${process.env.PATH}`, TEST_STATE: stateFile })
+  Object.assign(env, { HOME: temp, PATH: `${bin}:${process.env.PATH}`, TEST_STATE: stateFile, TEST_OWNER_PID: String(process.pid) })
   t.after(async () => {
     await Promise.all(servers.map(server => new Promise(resolveClosed => { server.close(resolveClosed); server.closeAllConnections?.() })))
     rmSync(temp, { recursive: true, force: true })
@@ -186,8 +234,189 @@ else if (args.includes('stop') && state.systemdCarrier) {
     } catch (error) { return { stdout: error.stdout, stderr: error.stderr, code: error.code } }
   }
   const cwd = name => name === 'aixand-runner' ? join(root, 'workflow/ir') : name === 'aixand-carrier' ? root : join(root, { 'aixand-server': 'apps/server', 'aixand-web': 'apps/web' }[name] || name)
-  return { root, temp, env, run, stop: (args = [], extraEnv = {}) => run(args, extraEnv, 'stop'), load, save, cwd, sdkConfig, carrierDb, carrierPort, serverPort, productionPort, webPort, runnerHome }
+  const prepareSource = (names, nativeUndercurrent = false) => {
+    const directory = join(root, '.aixand', 'dev')
+    const python = join(directory, 'venv-fixture', 'bin', 'python')
+    mkdirSync(dirname(python), { recursive: true })
+    writeFileSync(python, `#!/usr/bin/env node
+import { dirname } from 'node:path'
+const executable = process.argv[1]
+console.log(JSON.stringify({ executable, version: '3.12', home: '/python', prefix: dirname(dirname(executable)),
+  base_executable: '/python/bin/python', paths: ['/python/site-packages'], library: '/python/lib' }))
+`, { mode: 0o755 })
+    const sources = Object.fromEntries([names].flat().map(name => {
+      const path = join(temp, name)
+      const module = name.replace('-', '_')
+      mkdirSync(join(path, module), { recursive: true })
+      return [name, { path, distribution: `aixand-${name}`, module }]
+    }))
+    const profile = { schema: 1, key: 'a'.repeat(64), python, nativeUndercurrent, sources }
+    if (nativeUndercurrent) {
+      const binaries = join(temp, 'target/debug')
+      mkdirSync(binaries, { recursive: true })
+      copyFileSync(fakeUc, join(binaries, 'uc'))
+      for (const name of ['uc-daemon', 'uc-session-host', 'uc-python-bridge'])
+        writeFileSync(join(binaries, name), '', { mode: 0o755 })
+    }
+    const file = join(directory, 'sources.json')
+    writeFileSync(file, JSON.stringify(profile))
+    return { ...profile, file }
+  }
+  return { root, temp, env, run, stop: (args = [], extraEnv = {}) => run(args, extraEnv, 'stop'), load, save, cwd, sdkConfig, carrierDb, carrierPort, serverPort, productionPort, webPort, runnerHome, prepareSource }
 }
+
+test('source watcher batches saves, defers while busy, and stops for dependency metadata', async t => {
+  const f = await fixture(t)
+  const profile = f.prepareSource(['agent-manager', 'carrier', 'undercurrent'])
+  const child = spawn(process.execPath,
+    [join(f.root, 'scripts/dev.mjs'), 'serve', '--watch-sources'],
+    { cwd: f.temp, env: f.env, stdio: ['ignore', 'pipe', 'pipe'] })
+  let output = ''
+  for (const stream of [child.stdout, child.stderr]) stream.on('data', data => { output += data })
+  const closed = new Promise(resolve => child.once('close', resolve))
+  async function observe(pattern) {
+    const deadline = Date.now() + 12_000
+    while (!pattern.test(output) && child.exitCode === null && Date.now() < deadline) await delay(50)
+    assert.match(output, pattern)
+  }
+  try {
+    await observe(/Watching source edits/)
+    const duplicate = await f.run(['--watch-sources'])
+    assert.equal(duplicate.code, 1, duplicate.stderr)
+    assert.match(duplicate.stderr, /source watcher is already running/)
+
+    const initial = f.load()
+    initial.jobs = [{ state: 'running', sequence: 1 }]
+    initial.sessions['managed-chat'] = { name: 'managed-chat', labels: { app: 'aixand-suite' }, lifecycle: { state: 'running' } }
+    f.save(initial)
+    const agent = profile.sources['agent-manager'].path
+    const carrier = profile.sources.carrier.path
+    writeFileSync(join(agent, 'agent_manager/save.py'), '# first save\n')
+    writeFileSync(join(carrier, 'carrier/save.py'), '# second save\n')
+    await observe(/Waiting for queued or running Runner jobs/)
+    assert.deepEqual(f.load().actions, initial.actions)
+    let state = f.load()
+    state.jobs = [{ state: 'completed', sequence: 1 }]
+    f.save(state)
+    await observe(/Waiting for managed workspace sessions/)
+    assert.deepEqual(f.load().actions, initial.actions)
+    state = f.load()
+    state.sessions['managed-chat'].lifecycle.state = 'stopped'
+    f.save(state)
+    await observe(/Reloaded agent-manager and carrier from source/)
+    const reloaded = f.load().actions.slice(initial.actions.length)
+    assert.deepEqual(reloaded.map(({ op, name }) => [op, name]),
+      [['stop', 'aixand-carrier'], ['restart', 'aixand-carrier'], ['stop', 'aixand-server'], ['restart', 'aixand-server'],
+        ['stop', 'aixand-runner'], ['restart', 'aixand-runner']])
+
+    state = f.load()
+    state.incompatibleRunner = true
+    f.save(state)
+    writeFileSync(join(agent, 'agent_manager/save.py'), '# broken edit\n')
+    await observe(/The watcher will retry after another source edit/)
+    assert.deepEqual(f.load().actions, state.actions)
+    state.incompatibleRunner = false
+    f.save(state)
+    writeFileSync(join(agent, 'agent_manager/save.py'), '# fixed edit\n')
+    await observe(/Reloaded agent-manager from source/)
+    const actions = f.load().actions
+    assert.deepEqual(actions.slice(state.actions.length).map(({ op, name }) => [op, name]),
+      [['stop', 'aixand-server'], ['restart', 'aixand-server'], ['stop', 'aixand-runner'], ['restart', 'aixand-runner']])
+
+    mkdirSync(join(f.temp, 'crates'))
+    writeFileSync(join(f.temp, 'crates/lib.rs'), '// native change\n')
+    await observe(/Undercurrent Rust inputs changed/)
+    writeFileSync(join(agent, 'pyproject.toml'), '[project]\n')
+    writeFileSync(join(agent, 'agent_manager/save.py'), '# third save\n')
+    await observe(/Dependency metadata changed/)
+    assert.equal(await closed, 0)
+    assert.deepEqual(f.load().actions, actions)
+  } finally {
+    child.kill('SIGINT')
+    await closed
+  }
+})
+
+test('source Agent Manager replaces and restarts Server and embedded Runner', async t => {
+  const f = await fixture(t)
+  assert.equal((await f.run()).code, 0)
+  const profile = f.prepareSource('agent-manager')
+  let first = f.load()
+  const preview = await f.run(['--dry-run'])
+  assert.equal(preview.code, 0, preview.stderr)
+  assert.match(preview.stdout, /Would stop and clean aixand-server/)
+  assert.deepEqual(f.load(), first)
+
+  const selected = await f.run()
+  assert.equal(selected.code, 0, selected.stderr)
+  let next = f.load()
+  assert.deepEqual(next.actions.slice(first.actions.length).map(({ op, name }) => [op, name]),
+    [['stop', 'aixand-server'], ['clean', 'aixand-server'], ['start', 'aixand-server'],
+      ['stop', 'aixand-runner'], ['clean', 'aixand-runner'], ['start', 'aixand-runner']])
+  assert.ok(next.actions.findLast(({ op, name }) => op === 'start' && name === 'aixand-server').args.includes(`AGENTS_PYTHON=${profile.python}`))
+
+  first = next
+  const restarted = await f.run(['--component', 'agent-manager'], {}, 'restart')
+  assert.equal(restarted.code, 0, restarted.stderr)
+  next = f.load()
+  assert.deepEqual(next.actions.slice(first.actions.length).map(({ op, name }) => [op, name]),
+    [['stop', 'aixand-server'], ['restart', 'aixand-server'], ['stop', 'aixand-runner'], ['restart', 'aixand-runner']])
+  assert.equal(next.sessions['aixand-server'].id, first.sessions['aixand-server'].id)
+
+  rmSync(profile.file)
+  const pinned = await f.run()
+  assert.equal(pinned.code, 0, pinned.stderr)
+  assert.ok(!f.load().actions.findLast(({ op, name }) => op === 'start' && name === 'aixand-server').args
+    .some(value => value.startsWith('AGENTS_PYTHON=')))
+})
+
+test('native selection isolates the daemon and supplies the matching bridge and interpreter to Runner', async t => {
+  const f = await fixture(t, { offline: true })
+  const profile = f.prepareSource('undercurrent', true)
+  const preview = await f.run(['--dry-run'])
+  assert.equal(preview.code, 0, preview.stderr)
+  assert.match(preview.stdout, /Would start .*uc-daemon/)
+  assert.deepEqual(f.load().actions, [])
+  assert.equal(existsSync(join(f.root, '.aixand/dev/undercurrent.json')), false)
+
+  const incompatible = await f.run([], { TEST_INCOMPATIBLE_RUNNER: '1' })
+  assert.equal(incompatible.code, 1)
+  assert.match(incompatible.stderr, /Runner is linked to Python 3.14/)
+  assert.deepEqual(f.load().actions, [])
+
+  const launched = await f.run()
+  assert.equal(launched.code, 0, launched.stderr)
+  const state = f.load()
+  const home = state.actions.find(row => row.op === 'daemon-start').home
+  assert.ok(home.startsWith(join(f.temp, '.aixand', 'suite-dev')))
+  const runner = state.sessions['aixand-runner'].command.arguments
+  const sdk = JSON.parse(readFileSync(runner[runner.indexOf('--sdk-config') + 1]))
+  assert.equal(sdk.python_interpreter.executable, profile.python)
+  assert.equal(sdk.connection.runtime_home, home)
+  assert.equal(sdk.connection.bridge, join(f.temp, 'target/debug/uc-python-bridge'))
+  const server = state.actions.find(row => row.name === 'aixand-server')
+  assert.ok(server.args.includes(`UNDERCURRENT_HOME=${home}`))
+  assert.ok(server.args.includes(`UNDERCURRENT_PYTHON_BRIDGE=${sdk.connection.bridge}`))
+
+  writeFileSync(sdk.connection.bridge, 'new build')
+  const stale = await f.run()
+  assert.equal(stale.code, 1)
+  assert.match(stale.stderr, /restart --component undercurrent/)
+  const restarted = await f.run(['--component', 'undercurrent'], {}, 'restart')
+  assert.equal(restarted.code, 0, restarted.stderr)
+  const drained = await f.stop()
+  assert.equal(drained.code, 0, drained.stderr)
+  assert.deepEqual(f.load().actions.at(-1), { op: 'daemon-stop', home })
+})
+
+test('source Carrier refuses to reuse an independently running Carrier', async t => {
+  const f = await fixture(t, { externalCarrier: true })
+  f.prepareSource('carrier')
+  const result = await f.run()
+  assert.equal(result.code, 1)
+  assert.match(result.stderr, /aixand-carrier is already running outside the managed session/)
+  assert.deepEqual(f.load().actions, [])
+})
 
 test('offline Undercurrent exits before starting any service', async t => {
   const f = await fixture(t, { offline: true })
@@ -208,6 +437,15 @@ test('development discovers Runner inside the grouped workflow directory', async
   assert.equal(result.code, 0, result.stderr)
   assert.ok(result.stdout.includes(runner), result.stdout)
   assert.deepEqual(f.load().actions, [])
+})
+
+test('server-only development starts the backend and runtimes without Web prerequisites', async t => {
+  const f = await fixture(t)
+  rmSync(join(f.root, 'apps/web/node_modules'), { recursive: true })
+  const result = await f.run(['--server-only'], { AIXAND_WEB_PORT: 'unused' })
+  assert.equal(result.code, 0, result.stderr)
+  assert.match(result.stdout, new RegExp(`ready: http://127\\.0\\.0\\.1:${f.serverPort}`))
+  assert.deepEqual(Object.keys(f.load().sessions).sort(), ['aixand-carrier', 'aixand-runner', 'aixand-server'])
 })
 
 test('production starts the compiled combined server without Vite and is idempotent', async t => {

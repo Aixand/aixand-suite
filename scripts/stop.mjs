@@ -77,7 +77,9 @@ export async function stopSuite({ root, config, uc, dryRun }) {
   const processes = snapshotProcesses()
   const workerPaths = ['agent-bridge/main.py', 'recovery-worker/main.py', 'carrier-bridge/main.py'].map(path => join(serverDir, path))
   const carrierProcesses = processes.filter(item => localCarrier && item.args.includes('serve')
-    && item.args.some(arg => basename(arg) === 'carrier' || arg === config.AIXAND_CARRIER_BIN)
+    && (item.args.some(arg => basename(arg) === 'carrier' || arg === config.AIXAND_CARRIER_BIN)
+      || (item.args[0]?.startsWith(join(root, '.aixand/dev') + '/') &&
+        (argument(item.args, '-m') === 'carrier.cli' || item.args.includes(join(root, 'scripts/dev-carrier.py')))))
     && argument(item.args, '--db') === carrierDb
     && Number(argument(item.args, '--port') || 8765) === Number(carrierUrl.port || 80))
   const roots = processes.filter(item => {

@@ -1,11 +1,11 @@
 //! Rust operation bindings over the existing Python SDKs using PyO3.
 //! SDK imports, credentials, clients and the asyncio loop stay outside portable IR.
-mod python;
 mod host;
-pub use host::PythonInterpreter;
+mod python;
 use aixand_ir::*;
 use aixand_ir_runner::*;
 use async_trait::async_trait;
+pub use host::PythonInterpreter;
 use pyo3::{prelude::*, types::PyDict};
 use python::{PythonLoop, failure};
 use serde::{Deserialize, Serialize};
@@ -40,6 +40,32 @@ impl Config {
     /// interpreter; later scopes may reuse it but cannot select another home.
     pub fn initialize_python(&self) -> Result<(), Failure> {
         host::initialize(self.python_interpreter.as_ref())
+    }
+
+    /// Verify and identify the embedded modules before starting a source run.
+    pub fn development_python(&self, expected_version: &str) -> Result<serde_json::Value, Failure> {
+        host::check_linked_version(expected_version)?;
+        self.initialize_python()?;
+        Python::attach(|py| -> PyResult<_> {
+            let site = py.import("site")?;
+            for path in &self.python_paths {
+                site.call_method1("addsitedir", (path,))?;
+            }
+            let mut modules = serde_json::Map::new();
+            for name in ["aixand", "agent_manager", "carrier", "undercurrent"] {
+                let file: String = py.import(name)?.getattr("__file__")?.extract()?;
+                modules.insert(name.to_owned(), serde_json::json!(file));
+            }
+            let sys = py.import("sys")?;
+            let python: String = sys.getattr("executable")?.extract()?;
+            let prefix: String = sys.getattr("prefix")?.extract()?;
+            Ok(serde_json::json!({
+                "python": python, "prefix": prefix, "modules": modules,
+                "bridge": self.connection.get("bridge"),
+                "home": self.connection.get("runtime_home"),
+            }))
+        })
+        .map_err(|error| Failure::new("python_interpreter", error.to_string()))
     }
 
     /// Overlay declared agent context without copying unrelated job metadata.

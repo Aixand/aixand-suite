@@ -160,6 +160,9 @@ export class WorkflowsGateway
         env.WORKFLOW_SDK_CONFIG = resolve(process.env.WORKFLOW_SDK_CONFIG);
       if (process.env.WORKFLOW_PYTHON_BIN)
         env.PATH = `${resolve(process.env.WORKFLOW_PYTHON_BIN)}${delimiter}${env.PATH ?? ''}`;
+      if (process.env.AIXAND_PACKAGED_RUNTIME !== '1')
+        for (const key of ['LD_LIBRARY_PATH', 'DYLD_FALLBACK_LIBRARY_PATH'])
+          if (process.env[key]) env[key] = process.env[key];
       if (process.env.AIXAND_PACKAGED_RUNTIME === '1' && process.env.AGENTS_PYTHON) {
         env.PYTHONHOME = process.env.WORKFLOW_PYTHON_HOME || dirname(dirname(process.env.AGENTS_PYTHON));
         env.PYTHONNOUSERSITE = '1';

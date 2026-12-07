@@ -12,10 +12,10 @@ sys.path.insert(0, str(ROOT / "scripts/release"))
 from components import load_catalog, ordered_components, require, run_commands, validate_versions
 
 
-def run(argv, *, cwd=ROOT):
+def run(argv, *, cwd=ROOT, env=None):
     command = [str(value) for value in argv]
     print("+ " + " ".join(command), file=sys.stderr, flush=True)
-    subprocess.run(command, cwd=cwd, check=True)
+    subprocess.run(command, cwd=cwd, env=env, check=True)
 
 
 def main(argv=None):
@@ -41,7 +41,20 @@ def main(argv=None):
     selected_parser.add_argument("--component", action="append")
     selected_parser.add_argument("--release", action="store_true")
     selected_parser.add_argument("--local-sources", action="store_true")
+    if args.action == "develop":
+        selected_parser.add_argument("--full-stack", action="store_true")
+        selected_parser.add_argument("--server-only", action="store_true")
+        selected_parser.add_argument("--source", action="append", default=[])
+        selected_parser.add_argument("--native-undercurrent", action="store_true")
     selected = selected_parser.parse_args(options)
+    if args.action == "develop" and selected.server_only:
+        require(selected.full_stack, "Use --server-only with --full-stack")
+    if args.action == "develop" and selected.full_stack:
+        from dev.full_stack import develop_full_stack
+
+        require(not selected.component and not selected.release, "--full-stack prepares a development stack")
+        develop_full_stack(ROOT, selected.source, selected.local_sources, run, server_only=selected.server_only)
+        return
     catalog = load_catalog()
     names = selected.component or ordered_components(catalog)
     require(all(name in catalog["components"] for name in names), "Unknown component selection")
@@ -54,7 +67,10 @@ def main(argv=None):
         run(["uv", "--version"])
         print("Development prerequisites and component metadata are available. No services were started.")
     elif args.action == "develop":
-        run([sys.executable, "-B", ROOT / "scripts/prepare-dependencies.py", *(["--local-sources"] if selected.local_sources else [])])
+        sources = [value for source in selected.source for value in ("--source", source)]
+        run([sys.executable, "-B", ROOT / "scripts/prepare-dependencies.py",
+             *(["--local-sources"] if selected.local_sources else []), *sources,
+             *(["--native-undercurrent"] if selected.native_undercurrent else [])])
         for name in names:
             item = catalog["components"][name]
             if item["format"] == "node":

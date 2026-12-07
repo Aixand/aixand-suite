@@ -377,6 +377,21 @@ async def main():
     restoration = asyncio.create_task(restore_background())
     tasks.add(restoration)
     restoration.add_done_callback(tasks.discard)
+    if path := os.environ.get("AIXAND_DEV_AGENT_RECEIPT"):
+        from importlib.metadata import version
+        from tempfile import NamedTemporaryFile
+
+        receipt = Path(path)
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=receipt.parent, delete=False) as stream:
+            pending = Path(stream.name)
+            json.dump({"pid": os.getpid(), "python": sys.executable,
+                       "module": str(Path(agent_manager.__file__).resolve()),
+                       "runtime": adapter.runtime.connection_options,
+                       "version": version("aixand-agent-manager")}, stream)
+        try:
+            pending.replace(receipt)
+        finally:
+            pending.unlink(missing_ok=True)
     emit({"type": "ready"})
 
     async def handle(command):
