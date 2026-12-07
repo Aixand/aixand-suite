@@ -28,6 +28,18 @@ fn error(message: impl Into<String>) -> Failure {
     Failure::new("python_interpreter", message)
 }
 
+pub(crate) fn check_linked_version(expected: &str) -> Result<(), Failure> {
+    // SAFETY: CPython exposes this static version string before initialization.
+    let version = unsafe { CStr::from_ptr(ffi::Py_GetVersion()) }.to_string_lossy();
+    let minor = version.split('.').take(2).collect::<Vec<_>>().join(".");
+    if minor != expected {
+        return Err(error(format!(
+            "Runner is linked to Python {minor}, but the selected environment uses Python {expected}"
+        )));
+    }
+    Ok(())
+}
+
 impl PythonInterpreter {
     fn prefix(&self) -> &std::path::Path {
         self.prefix.as_deref().unwrap_or(&self.home)

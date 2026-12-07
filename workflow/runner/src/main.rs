@@ -37,6 +37,13 @@ enum Command {
         #[arg(long = "effect-host", alias = "suite-socket")]
         suite_socket: Option<PathBuf>,
     },
+    /// Verify a development SDK configuration against this binary's embedded Python.
+    SdkCheck {
+        #[arg(long)]
+        sdk_config: PathBuf,
+        #[arg(long)]
+        python_version: String,
+    },
     Health,
     /// Submit workflow JSON. Reuse the key to recover a lost submission response.
     Submit {
@@ -153,6 +160,24 @@ fn engine(config: Option<PathBuf>, socket: PathBuf) -> Result<Arc<dyn Engine>> {
     Ok(Arc::new(IrEngine::verifier()?.with_suite_socket(socket)?))
 }
 
+fn development_sdk(path: &PathBuf, version: &str) -> Result<Value> {
+    #[cfg(feature = "sdk")]
+    {
+        let config: aixand_ir_aixand::Config = serde_json::from_value(read(path)?)?;
+        config
+            .development_python(version)
+            .map_err(|error| job_runner::Error::new(&error.code, error.message))
+    }
+    #[cfg(not(feature = "sdk"))]
+    {
+        let _ = (path, version);
+        Err(job_runner::Error::new(
+            "configuration",
+            "Rebuild Runner with --features sdk",
+        ))
+    }
+}
+
 async fn run(cli: Cli) -> Result<()> {
     let home = cli.home.map_or_else(default_home, Ok)?;
     if let Command::Serve {
@@ -161,9 +186,27 @@ async fn run(cli: Cli) -> Result<()> {
         suite_socket,
     } = cli.command
     {
+        let receipt = std::env::var_os("AIXAND_DEV_RUNNER_RECEIPT")
+            .zip(std::env::var("AIXAND_DEV_RUNNER_PYTHON_VERSION").ok())
+            .zip(sdk_config.as_ref())
+            .map(|((path, version), config)| {
+                development_sdk(config, &version).map(|mut info| {
+                    info["pid"] = json!(std::process::id());
+                    info["binary"] = json!(std::env::current_exe().ok());
+                    info["binaryRevision"] =
+                        json!(std::env::var("AIXAND_DEV_RUNNER_BINARY_REVISION").ok());
+                    (PathBuf::from(path), info)
+                })
+            })
+            .transpose()?;
         let socket = suite_socket.unwrap_or_else(default_suite_socket);
         let configured = WorkflowEngine::new(engine(sdk_config, socket.clone())?, socket)?;
         let service = Service::open_with_workers(&home, Arc::new(configured), workers)?;
+        if let Some((path, info)) = receipt {
+            let pending = path.with_extension(format!("{}.tmp", std::process::id()));
+            std::fs::write(&pending, info.to_string())?;
+            std::fs::rename(pending, path)?;
+        }
         let stop = CancellationToken::new();
         let signal_stop = stop.clone();
         #[cfg(unix)]
@@ -184,6 +227,14 @@ async fn run(cli: Cli) -> Result<()> {
         let result = service.serve(stop).await;
         signals.abort();
         return result;
+    }
+    if let Command::SdkCheck {
+        sdk_config,
+        python_version,
+    } = &cli.command
+    {
+        println!("{}", development_sdk(sdk_config, python_version)?);
+        return Ok(());
     }
     let client = Client::new(home);
     let request = match cli.command {
@@ -301,7 +352,7 @@ async fn run(cli: Cli) -> Result<()> {
             }
             return Ok(());
         }
-        Command::Serve { .. } => unreachable!(),
+        Command::Serve { .. } | Command::SdkCheck { .. } => unreachable!(),
     };
     println!(
         "{}",
