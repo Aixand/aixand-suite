@@ -242,6 +242,8 @@ class SuiteChats:
         self.db = self.state.connect(True)
         self.device_connections = None
         self.remote_chats = None
+        self.project_tests = None
+        self.project_comparisons = None
         self.claude_credentials = adapter.claude_credentials() if callable(getattr(adapter, "claude_credentials", None)) else None
         self.executions = executions or ExecutionServices(
             path.with_suffix(".executions"),
@@ -382,6 +384,7 @@ class SuiteChats:
             sessionConfirmed=record.get("startupStatus") == "completed",
         )
         if full:
+            local_project = self.file_transfer_source(record)
             result.update(
                 items=[],
                 requests=[],
@@ -389,6 +392,8 @@ class SuiteChats:
                 launches=[],
                 workflows=[],
                 discoveries=[],
+                fileTransfersAvailable=local_project,
+                projectCopyAvailable=local_project,
                 transfers=[],
                 projectRuns=[],
             )
@@ -1171,6 +1176,15 @@ class SuiteChats:
                     if asyncio.get_running_loop().time() >= deadline:
                         raise ConversationError("uncertain", "Stop could not be confirmed. You can still delete without stopping work.")
                     await asyncio.sleep(.25)
+            devices = self.connect_store()
+            if devices and any(devices.has_pending_transfers(record["id"]) for record in selected):
+                raise ConversationError("conflict", "Resolve pending file transfers before deleting their conversation.")
+            if devices and any(devices.copies.pending(chat_id=record["id"]) for record in selected):
+                raise ConversationError("conflict", "Resolve pending project copies before deleting their conversation.")
+            if devices and any(self.project_test_store(devices).pending(chat_id=record["id"]) for record in selected):
+                raise ConversationError("conflict", "Resolve pending remote tests before deleting their conversation.")
+            if devices and any(self.comparison_store(devices).pending(chat_id=record["id"]) for record in selected):
+                raise ConversationError("conflict", "Resolve pending comparisons before deleting their conversation.")
             with self.db:
                 self.db.execute("BEGIN IMMEDIATE")
                 if self.deletion_token(self.deletion_tree(args["chatId"])) != token:
@@ -1193,29 +1207,89 @@ class SuiteChats:
                 self.output(dict(type="chat-deleted", chatId=record["id"]))
             return result
 
-    def remote_store(self):
-        if self.remote_chats is None:
-            from application.services.remote_chats import RemoteChats
-            from aixand_connect.service import Connect
-
-            if self.device_connections is None:
-                self.device_connections = Connect(self.db, self.output, self.get)
-            self.remote_chats = RemoteChats(self, self.device_connections)
-        return self.remote_chats
-
-    async def execute(self, op, args):
-        if op.startswith("connect-"):
+    def connect_store(self):
+        if self.device_connections is None:
             try:
-                from aixand_connect.service import DEVICE_OPERATIONS
+                from aixand_connect.service import Connect
             except ModuleNotFoundError as error:
                 if error.name != "aixand_connect":
                     raise
+                return None
+            self.device_connections = Connect(self.db, self.output, self.get)
+        return self.device_connections
+
+    def file_transfer_source(self, record):
+        return (record.get("startupStatus") == "completed" and not record.get("deviceId")
+                and bool(record.get("projectId")) and self.connect_store() is not None)
+
+    def remote_store(self):
+        if self.remote_chats is None:
+            from application.services.remote_chats import RemoteChats
+
+            devices = self.connect_store()
+            if devices is None:
+                raise ConversationError("unavailable", "Install the Aixand Connect component on the Suite Server")
+            self.remote_chats = RemoteChats(self, devices)
+        return self.remote_chats
+
+    def project_test_store(self, devices):
+        if self.project_tests is None:
+            from application.services.project_tests import ProjectTests
+            self.project_tests = ProjectTests(self, devices)
+        return self.project_tests
+
+    def comparison_store(self, devices):
+        if self.project_comparisons is None:
+            from application.services.project_comparisons import ProjectComparisons
+            self.project_comparisons = ProjectComparisons(self, devices, self.project_test_store(devices))
+        return self.project_comparisons
+
+    async def execute(self, op, args):
+        if op.startswith("connect-"):
+            devices = self.connect_store()
+            if devices is None:
                 raise ConversationError("unavailable", "Install the Aixand Connect component on the Suite Server") from None
+            from aixand_connect.service import DEVICE_OPERATIONS, TRANSFER_OPERATIONS
+            from aixand_connect.project_copies import PROJECT_COPY_OPERATIONS
+
             if op in ('connect-managers-inspect', 'connect-codex-inspect'):
                 return await self.remote_store().inspect(op, args)
+            project_starts = {"connect-project-start", "connect-project-compare"}
+            if op in TRANSFER_OPERATIONS | PROJECT_COPY_OPERATIONS | project_starts:
+                async with self.locks.setdefault(args["chatId"], asyncio.Lock()):
+                    record = self.get(args["chatId"])
+                    if op in project_starts | {"connect-send", "connect-project-copy"} and record.get("startupStatus") != "completed":
+                        raise ConversationError("conflict", "Open a confirmed conversation to start this Connect operation")
+                    if op == "connect-project-compare":
+                        return self.comparison_store(devices).start(record, args)
+                    if op in ("connect-project-start", "connect-project-copy") and self.comparison_store(devices).get(args["key"]):
+                        raise ConversationError("conflict", "This operation identity belongs to a comparison")
+                    if op == "connect-project-copy":
+                        if self.project_test_store(devices).get(args["key"]):
+                            raise ConversationError("conflict", "This operation identity belongs to a project test")
+                        return devices.copies.start(record, args)
+                    if op == "connect-project-start":
+                        return self.project_test_store(devices).start(record, args)
+                    if op in PROJECT_COPY_OPERATIONS:
+                        cancel = op == "connect-project-cancel"
+                        result = self.comparison_store(devices).inspect(record["id"], args["runId"], args.get("targetId"), cancel=cancel)
+                        if result is not None:
+                            return result
+                        if args.get("targetId"):
+                            raise ConversationError("unsupported", "Select the individual copy or test to inspect")
+                        result = self.project_test_store(devices).inspect(record["id"], args["runId"], cancel=cancel)
+                        return result if result is not None else await devices.copies.inspect(record["id"], args["runId"], cancel=cancel)
+                    return await devices.execute(op, args)
             if op not in DEVICE_OPERATIONS:
                 raise ConversationError("unsupported", "This Connect operation is unavailable on the Suite Server")
-            result = await self.remote_store().devices.execute(op, args)
+            if op in ("connect-pair", "connect-revoke", "connect-forget"):
+                device_id = (next((device["id"] for device in devices.devices() if device["peerId"] == args["peerId"]), None)
+                             if op == "connect-pair" else args["deviceId"])
+                if device_id and self.project_test_store(devices).pending(device_id=device_id):
+                    raise ConversationError("conflict", "Resolve pending remote tests before changing their pairing.")
+                if device_id and self.comparison_store(devices).pending(device_id=device_id):
+                    raise ConversationError("conflict", "Resolve pending comparisons before changing their pairing.")
+            result = await devices.execute(op, args)
             if op in ("connect-status", "connect-configure", "connect-devices"):
                 result["remoteOperationsAvailable"] = False
                 result["managedChatAvailable"] = True
@@ -1363,13 +1437,19 @@ class SuiteChats:
             await self.executions.reconnect_conversation(record["sdkExecutionId"], operation_id=args["key"])
             return await self.snapshot(record["id"])
         if op == "chat-open":
+            retained = {}
+            if self.file_transfer_source(record):
+                retained = {"transfers": self.device_connections.transfers(record["id"]),
+                            "projectRuns": [*self.device_connections.copies.history(record["id"]),
+                                            *self.project_test_store(self.device_connections).history(record["id"]),
+                                            *self.comparison_store(self.device_connections).history(record["id"])]}
             if args.get('around'):
                 page = self.search_index.page(record['id'], args)
-                return {**self.public(record, full=True), **dict(items=page['items'], historyCursor=page['cursor'],
+                return {**self.public(record, full=True), **retained, **dict(items=page['items'], historyCursor=page['cursor'],
                     historyAfter=page['after'], historyUnavailable=page['unavailable'], indexedHistory=True, searchItemId=args['around'])}
             if record.get("startupStatus") == "completed" and record.get("provider") != "antigravity" and not record.get('deviceId'):
                 await self.executions.reconnect_conversation(record["sdkExecutionId"])
-            return await self.snapshot(record["id"])
+            return {**await self.snapshot(record["id"]), **retained}
         if op == "chat-history":
             # Search navigation and subsequent pages read only the disk projection.
             if args.get('around') or args.get('indexed'):
@@ -1609,6 +1689,10 @@ class SuiteChats:
 
     async def close(self):
         self.closing = True
+        if self.project_comparisons is not None:
+            await self.project_comparisons.close()
+        if self.project_tests is not None:
+            await self.project_tests.close()
         await self.search_index.close()
         for task in self.watchers.values():
             task.cancel()

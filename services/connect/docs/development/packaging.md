@@ -28,14 +28,23 @@ python3 services/connect/build_managed_companion.py \
   --output build/connect/managed
 ```
 
-Run `bin/aixand-connect` or `bin\aixand-connect.cmd` inside the bundle with your private NetBird address,
-receiving folder, and `--project-root`. The launcher selects the bundled
-interpreter. `bin/agent` manages native profiles on the device. Install and sign
-in to a compatible Codex CLI locally before starting Chat.
+Download the platform archive from **Settings → Devices → Add device → Companion
+setup**. Extract it on the receiving device and run `./install.sh --start` or
+`.\install.cmd --start`. The installer uses the local NetBird address when it
+can read it. Use `--bind` to provide the address explicitly. Choose an existing
+project folder when prompted to enable remote Chat and tests. The terminal
+prints the installed launch path and the first pairing code.
 
-Extract newer bundles into new directories and preserve the receiver state and
-Agent Manager profiles. A retained chat pins the interpreter it started with.
-Keep the older bundle available until those sessions have ended.
+Use the installed launcher for later starts. To upgrade, stop the running
+companion and run the installer from the new archive with the same install
+directory. The installer keeps settings and receiver state alongside the
+versioned runtimes. Each retained chat pins its original interpreter. On the
+first install, `--state-dir` can adopt the state directory of an existing
+portable receiver. Use `--install-dir` to choose a separate installation.
+
+The portable launchers in `bin/` still accept direct configuration flags.
+`bin/agent` manages the device’s native profiles. Install and sign in to a
+compatible Codex CLI locally before starting Chat.
 
 ## Server distribution boundary
 
@@ -63,6 +72,9 @@ their configured companion zipapp. Set `AIXAND_CONNECT_MANAGED_LINUX_X64`,
 `AIXAND_CONNECT_MANAGED_MACOS_ARM64`, or `AIXAND_CONNECT_MANAGED_WINDOWS_X64` to
 serve an archive from another absolute path. Suite streams the configured
 artifact up to 128 MiB to authenticated users.
+The release stager writes `managed-installers.json` from the reviewed bundle
+inventories. Keep that file beside the archives so Devices shows the installer
+commands for supported bundles.
 
 `AIXAND_CONNECT_SOURCE` in [python.ts](../../../../apps/server/src/agents/python.ts) adds the package source path to the bridge environment. Installing into `AGENTS_PYTHON` is another loading option. See [implementation status](../reference/status.md) for available Suite routes.
 

@@ -17,6 +17,7 @@ MANAGED = {
     'aixand-connect-managed-windows-x86_64.zip': ('Windows', 'AMD64'),
 }
 LIMIT = 64 * 1024
+INSTALLERS = 'managed-installers.json'
 
 
 def bundle_inventory(path):
@@ -53,6 +54,7 @@ def stage_managed(source, destination, version):
     destination.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.connect-bundles-', dir=destination.parent) as temporary:
         staging = Path(temporary)
+        installers = []
         for name, (system, arch) in MANAGED.items():
             path, target = source / name, staging / name
             require(path.is_file() and not path.is_symlink() and 0 < path.stat().st_size <= 128 * 1024**2,
@@ -63,5 +65,9 @@ def stage_managed(source, destination, version):
             require(body.get('connect') == version and body.get('platform') == system
                     and str(body.get('arch')).lower() == arch.lower(),
                     'Managed Connect archive version or target differs: ' + name)
+            if body.get('installer') == 1:
+                installers.append(name)
+        if installers:
+            (staging / INSTALLERS).write_text(json.dumps(installers) + '\n')
         for payload in staging.iterdir():
             payload.replace(destination / payload.name)

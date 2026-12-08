@@ -23,6 +23,26 @@ async function managedAvailable(file: string) {
   return validFile(info, managedLimit);
 }
 
+async function hasInstaller(file: string, filename: string) {
+  if (file !== resolve(dirname(file), filename)) return false;
+  const marker = resolve(dirname(file), 'managed-installers.json');
+  if (!validFile(await lstat(marker).catch(() => null), 1024)) return false;
+  const handle = await open(marker, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)).catch(() => null);
+  if (!handle) return false;
+  try {
+    if (!validFile(await handle.stat(), 1024)) return false;
+    const buffer = Buffer.alloc(1025);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    if (bytesRead === buffer.length) return false;
+    const list: unknown = JSON.parse(buffer.subarray(0, bytesRead).toString('utf8'));
+    return Array.isArray(list) && list.includes(filename);
+  } catch {
+    return false;
+  } finally {
+    await handle.close();
+  }
+}
+
 @Controller('connect')
 export class ConnectController {
   @Get('companion')
@@ -36,10 +56,12 @@ export class ConnectController {
   @Get('companion/managed')
   @Header('Cache-Control', 'private, no-store')
   async managedAvailability() {
-    const [available, macosArm64, windowsX64] = await Promise.all([
-      managedAvailable(managedPath(linux)), managedAvailable(managedPath(macos)), managedAvailable(managedPath(windows)),
-    ]);
-    return { available, macosArm64, windowsX64 };
+    const entries = [linux, macos, windows];
+    const [available, macosArm64, windowsX64] = await Promise.all(entries.map(artifact => managedAvailable(managedPath(artifact))));
+    const checks = await Promise.all(entries.map((artifact, index) =>
+      [available, macosArm64, windowsX64][index] && hasInstaller(managedPath(artifact), artifact.filename)));
+    const installers = ['linux-x86_64', 'macos-arm64', 'windows-x86_64'].filter((_target, index) => checks[index]);
+    return { available, macosArm64, windowsX64, ...(installers.length ? { installers } : {}) };
   }
 
   @Get('companion/managed/linux-x86_64')

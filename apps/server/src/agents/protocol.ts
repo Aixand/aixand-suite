@@ -24,6 +24,8 @@ const deviceProfileSelection = z.discriminatedUnion('mode', [
   z.object({ mode: z.literal('specific'), profile: name }).strict(),
   z.object({ mode: z.literal('direct') }).strict(),
 ]);
+const managedDeviceProfile = deviceProfileSelection.refine(profile => profile.mode !== 'direct');
+const remoteTestCommand = z.string().max(2000).refine(value => Boolean(value.trim()) && !/[\0\r\n]/.test(value));
 const envelope = { id: z.string().uuid() };
 const chatId = z.string().uuid();
 const sessionId = z.union([z.string().regex(/^[a-f0-9]{64}$/), z.string().uuid(), z.string().regex(/^ses_[A-Za-z0-9]+$/)]);
@@ -258,10 +260,10 @@ export const agentsRequestSchema = z.union([
     port: z.number().int().min(1).max(65535).optional(), code: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }),
   request('connect-forget', { deviceId: key }),
   request('connect-revoke', { deviceId: key }),
-  request('connect-transfers', { chatId: chatId.optional() }),
+  request('connect-transfers', { chatId }),
   request('connect-send', { key, chatId, deviceId: key, path: cwd, name: z.string().min(1).max(200).optional() }),
-  request('connect-cancel', { transferId: key, chatId: chatId.optional() }),
-  request('connect-check', { transferId: key, chatId: chatId.optional() }),
+  request('connect-cancel', { transferId: key, chatId }),
+  request('connect-check', { transferId: key, chatId }),
   request('codex-server-settings-get', {}),
   request('codex-server-settings-set', { mode: z.enum(['separate', 'shared']), expectedRevision: z.number().int().min(0) }),
   request('spawn-settings-get', {}),
@@ -404,15 +406,11 @@ export const agentsRequestSchema = z.union([
   request('connect-codex-inspect', { deviceId: z.string().uuid(), cwd: cwd.optional() }),
   request('connect-managers-inspect', { deviceId: z.string().uuid() }),
   request('connect-project-copy', { key, chatId, deviceId: z.string().uuid(), projectId: z.string().uuid().optional() }),
-  request('connect-project-start', { key, chatId, deviceId: z.string().uuid(), projectId: z.string().uuid().optional(),
-    profileSelection: deviceProfileSelection.optional(),
-    instruction: z.string().trim().min(1).max(24000).optional(), permissionMode: permissionMode.optional() }),
+  request('connect-project-start', { key, chatId, copyId: key,
+    command: remoteTestCommand, profileSelection: managedDeviceProfile.optional() }),
   request('connect-project-targets', {}),
-  request('connect-project-compare', { key, chatId, deviceIds: z.array(z.string().uuid()).min(1).max(4),
-    profileSelection: deviceProfileSelection.optional(),
-    targetProfiles: z.array(z.object({ deviceId: z.string().uuid(), profileSelection: deviceProfileSelection }).strict()).max(4).optional(),
-    includeHost: z.boolean().optional(), projectId: z.string().uuid().optional(),
-    instruction: z.string().trim().min(1).max(24000).optional(), permissionMode: permissionMode.optional() }),
+  request('connect-project-compare', { key, chatId, deviceIds: z.array(key).length(2).refine(ids => ids[0] !== ids[1]),
+    command: remoteTestCommand, targetProfiles: z.array(z.object({ deviceId: key, profileSelection: managedDeviceProfile }).strict()).max(2).optional() }),
   request('connect-project-check', { chatId, runId: z.string().uuid(), targetId: z.string().uuid().optional() }),
   request('connect-project-cancel', { chatId, runId: z.string().uuid(), targetId: z.string().uuid().optional() }),
   request('chat-open', { chatId, around: z.string().min(1).max(512).optional(), recent: z.boolean().optional() }),

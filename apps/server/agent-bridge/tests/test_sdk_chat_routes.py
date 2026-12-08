@@ -1,6 +1,7 @@
 """Suite UI routes through real retained SDK workers, without Server Manager."""
 
 import asyncio
+import hashlib
 import importlib.util
 import json
 import os
@@ -380,7 +381,393 @@ class SuiteSdkChatRoutes(unittest.IsolatedAsyncioTestCase):
         })
         self.assertFalse(self.launches)
         with self.assertRaisesRegex(ConversationError, 'unavailable'):
-            await self.chats.execute('connect-send', {})
+            await self.chats.execute('connect-project-targets', {})
+
+    async def test_saved_project_file_delivery_reconciles_and_restores_in_chat(self):
+        if importlib.util.find_spec('aixand_connect') is None:
+            self.skipTest('Aixand Connect is missing from the test environment')
+        from threading import Thread
+        from aixand_connect.companion import Receiver, Server
+        from aixand_connect.protocol import ConnectError, request
+        from aixand_connect.service import Connect
+
+        project_path = self.root / 'project'
+        project_path.mkdir()
+        data = b'fixture data' * 32768
+        (project_path / 'build.zip').write_bytes(data)
+        receiver = Receiver(self.root / 'companion', self.root / 'received')
+        server = Server(('127.0.0.1', 0), receiver)
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        peer = dict(id='fixture', name='Windows fixture', ip='127.0.0.1', connected=True)
+
+        async def settle(args):
+            sent = await self.chats.execute('connect-send', args)
+            await self.chats.device_connections.tasks[sent['id']]
+            rows = await self.chats.execute('connect-transfers', {'chatId': args['chatId']})
+            return next(row for row in rows['transfers'] if row['id'] == sent['id'])
+
+        def lose_receipt(*args, **kwargs):
+            if args[3] == 'GET' and args[4].startswith('/v1/transfers/'):
+                raise OSError('Connection lost')
+            return request(*args, **kwargs)
+
+        try:
+            self.chats.device_connections = Connect(self.chats.db, self.events.append, self.chats.get,
+                                                    peers_fetch=lambda *_: [peer], allow_loopback=True)
+            await self.chats.execute('connect-configure', dict(apiUrl='https://example.test/api', token='fixture-api-token'))
+            pair = await self.chats.execute('connect-pair', dict(key=str(uuid.uuid4()), peerId=peer['id'],
+                name=peer['name'], port=server.server_port, code=receiver.pairing_code()))
+            project = await self.chats.execute('project-create', dict(name='Builds', path=str(project_path)))
+            chat = await self.create(projectId=project['id'])
+            self.assertTrue(chat['fileTransfersAvailable'])
+            args = dict(chatId=chat['id'], key=str(uuid.uuid4()), deviceId=pair['id'], path='build.zip')
+
+            with self.assertRaisesRegex(ConnectError, 'inside'):
+                await self.chats.execute('connect-send', {**args, 'path': '../build.zip'})
+            with patch('aixand_connect.service.response_json', side_effect=OSError('Lost upload response')), \
+                    patch('aixand_connect.service.request', side_effect=lose_receipt):
+                row = await settle(args)
+            self.assertEqual(row['status'], 'uncertain')
+            self.assertEqual((await self.chats.execute('connect-send', args))['id'], row['id'])
+            with self.assertRaisesRegex(ConversationError, 'pending file transfers'):
+                await self.chats.execute('chat-delete', dict(chatId=chat['id'], key=str(uuid.uuid4())))
+            with self.assertRaisesRegex(ConnectError, 'unconfirmed'):
+                await self.chats.execute('connect-send', {**args, 'key': str(uuid.uuid4())})
+
+            receipt = await self.chats.execute('connect-check', dict(chatId=chat['id'], transferId=row['id']))
+            self.assertEqual(receipt['status'], 'completed')
+            self.assertEqual(receipt['sha256'], hashlib.sha256(data).hexdigest())
+            self.assertEqual(Path(receipt['destination']).read_bytes(), data)
+            reopened = await self.chats.execute('chat-open', dict(chatId=chat['id']))
+            self.assertEqual(reopened['transfers'], [receipt])
+            self.assertTrue(any(event.get('transfer', {}).get('status') == 'sending' for event in self.events))
+
+            (project_path / 'build.zip').write_bytes(b'different file with the same name')
+            collision = await settle({**args, 'key': str(uuid.uuid4())})
+            self.assertEqual(collision['status'], 'failed')
+            self.assertIn('already exists', collision['error'])
+            self.assertEqual(Path(receipt['destination']).read_bytes(), data)
+
+            pending = await self.chats.execute('connect-send', {**args, 'key': str(uuid.uuid4()), 'name': 'cancel.zip'})
+            self.assertEqual((await self.chats.execute('connect-cancel', dict(chatId=chat['id'], transferId=pending['id'])))['status'], 'cancelling')
+            await self.chats.device_connections.tasks[pending['id']]
+            self.assertFalse((receiver.root / 'cancel.zip').exists())
+            reopened = await self.chats.execute('chat-open', dict(chatId=chat['id']))
+            self.assertEqual(reopened['transfers'][0]['status'], 'cancelled')
+        finally:
+            await self.chats.device_connections.close()
+            await asyncio.to_thread(server.shutdown)
+            thread.join()
+            server.server_close()
+            receiver.close()
+
+    async def test_project_copy_reconciles_the_existing_workspace_after_restart(self):
+        if importlib.util.find_spec('aixand_connect') is None:
+            self.skipTest('Aixand Connect is missing from the test environment')
+        from threading import Thread
+        from aixand_connect.companion import Receiver, Server
+        from aixand_connect.protocol import ConnectError
+        from aixand_connect.service import Connect
+
+        local = self.root / 'project'
+        local.mkdir()
+        remote = self.root / 'remote'
+        remote.mkdir()
+        (local / 'included.txt').write_text('current source')
+        (local / '.env').write_text('excluded value')
+        (local / 'node_modules').mkdir()
+        (local / 'node_modules' / 'dependency').touch()
+        receiver = Receiver(self.root / 'companion', self.root / 'received', project_roots=[remote])
+        server = Server(('127.0.0.1', 0), receiver)
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        peer = dict(id='fixture', name='Companion fixture', ip='127.0.0.1', connected=True)
+
+        def connect():
+            return Connect(self.chats.db, self.events.append, self.chats.get,
+                           peers_fetch=lambda *_: [peer], allow_loopback=True)
+
+        try:
+            transport = self.chats.device_connections = connect()
+            await self.chats.execute('connect-configure', dict(apiUrl='https://example.test/api', token='fixture-api-token'))
+            pair = await self.chats.execute('connect-pair', dict(key=str(uuid.uuid4()), peerId=peer['id'],
+                name=peer['name'], port=server.server_port, code=receiver.pairing_code()))
+            project = await self.chats.execute('project-create', dict(name='Source', path=str(local)))
+            chat = await self.create(projectId=project['id'])
+            self.assertTrue(chat['projectCopyAvailable'])
+            args = dict(chatId=chat['id'], key=str(uuid.uuid4()), deviceId=pair['id'])
+            lookup = dict(chatId=chat['id'], runId=args['key'])
+            remote_request = transport.remote_request
+
+            async def lose_publication_reply(key, path, body=None, **options):
+                result = await remote_request(key, path, body, **options)
+                if body is not None:
+                    raise OSError('Lost the workspace receipt')
+                return result
+
+            with self.assertRaisesRegex(ConnectError, 'saved project'):
+                await self.chats.execute('connect-project-copy', {**args, 'projectId': str(uuid.uuid4())})
+            with patch.object(transport, 'remote_request', side_effect=lose_publication_reply):
+                accepted = await self.chats.execute('connect-project-copy', args)
+                self.assertEqual(accepted['status'], 'preparing')
+                await transport.copies.tasks[accepted['id']]
+            self.assertEqual(transport.copies.history(chat['id'])[0]['status'], 'uncertain')
+            self.assertEqual((await self.chats.execute('connect-project-copy', args))['id'], accepted['id'])
+            with self.assertRaisesRegex(ConnectError, 'existing project copy'):
+                await self.chats.execute('connect-project-copy', {**args, 'key': str(uuid.uuid4())})
+            with self.assertRaisesRegex(ConnectError, 'publishing'):
+                await self.chats.execute('connect-project-cancel', lookup)
+            with self.assertRaisesRegex(ConversationError, 'pending project copies'):
+                await self.chats.execute('chat-delete', dict(chatId=chat['id'], key=str(uuid.uuid4())))
+
+            await transport.close()
+            transport = self.chats.device_connections = connect()
+            with patch.object(transport, 'remote_request', wraps=transport.remote_request) as remote_requests:
+                verified = await self.chats.execute('connect-project-check', lookup)
+                self.assertEqual(remote_requests.await_count, 1)
+                self.assertEqual(len(remote_requests.await_args.args), 2)
+            self.assertEqual(verified['status'], 'completed')
+            self.assertEqual(verified['fileCount'], 1)
+            workspace = Path(verified['cwd'])
+            self.assertEqual((workspace / 'included.txt').read_text(), 'current source')
+            self.assertFalse((workspace / '.env').exists())
+            self.assertFalse((workspace / 'node_modules').exists())
+            (workspace / 'included.txt').write_text('edited on the companion')
+            self.assertEqual(await self.chats.execute('connect-project-copy', args), verified)
+            self.assertEqual((workspace / 'included.txt').read_text(), 'edited on the companion')
+
+            second = await self.chats.execute('connect-project-copy', {**args, 'key': str(uuid.uuid4())})
+            await self.chats.execute('connect-project-cancel', dict(chatId=chat['id'], runId=second['id']))
+            await transport.copies.tasks[second['id']]
+            reopened = await self.chats.execute('chat-open', dict(chatId=chat['id']))
+            self.assertEqual([row['status'] for row in reopened['projectRuns']], ['cancelled', 'completed'])
+            self.assertEqual(list((remote / 'aixand-snapshots').iterdir()), [workspace])
+        finally:
+            await self.chats.device_connections.close()
+            await asyncio.to_thread(server.shutdown)
+            thread.join()
+            server.server_close()
+            receiver.close()
+
+    @unittest.skipUnless(os.name == 'posix', 'Managed Connect runs on POSIX')
+    async def test_project_test_recovers_the_original_send_and_command_receipt(self):
+        if importlib.util.find_spec('aixand_connect') is None:
+            self.skipTest('Aixand Connect is missing from the test environment')
+        from threading import Thread
+        from aixand_connect.companion import Receiver, Server
+        from aixand_connect.protocol import ConnectError
+        from aixand_connect.service import Connect
+
+        root = self.root
+        local, remote = root / 'source', root / 'copies'
+        local.mkdir()
+        remote.mkdir()
+        (local / 'test_snapshot.py').write_text(
+            'from pathlib import Path\nimport unittest\n'
+            'class ProjectTest(unittest.TestCase):\n'
+            '    def test_copy(self):\n'
+            '        with Path("times-ran").open("a") as runs:\n'
+            '            runs.write("once\\n")\n'
+        )
+        source = BRIDGE.parents[2] / 'services/connect/tests/fake_codex.py'
+        executable = root / 'codex'
+        executable.write_text(f'#!{sys.executable}\n' + source.read_text())
+        executable.chmod(0o700)
+        (root / '.codex').mkdir()
+        config = root / 'remote.toml'
+        config.write_text(f'[providers.codex]\nexecutable={json.dumps(str(executable))}\n')
+        peer = dict(id='fixture', name='Arch fixture', ip='127.0.0.1', connected=True)
+
+        with patch.dict(os.environ, HOME=str(root), AGENT_MANAGER_CONFIG=str(config), AGENT_MANAGER_HOME=str(root / 'remote-agents')):
+            receiver = Receiver(root / 'companion', root / 'received', project_roots=[remote],
+                                codex_executable=str(executable), manager_python=sys.executable)
+            server = Server(('127.0.0.1', 0), receiver)
+            thread = Thread(target=server.serve_forever)
+            thread.start()
+            try:
+                devices = self.chats.device_connections = Connect(self.chats.db, self.events.append, self.chats.get,
+                                                                    peers_fetch=lambda *_: [peer], allow_loopback=True)
+                await self.chats.execute('connect-configure', dict(apiUrl='https://example.test/api', token='fixture-api-token'))
+                device = await self.chats.execute('connect-pair', dict(key=str(uuid.uuid4()), peerId=peer['id'],
+                    name=peer['name'], port=server.server_port, code=receiver.pairing_code()))
+                project = await self.chats.execute('project-create', dict(name='Source', path=str(local)))
+                chat = await self.create(projectId=project['id'])
+                copy = await self.chats.execute('connect-project-copy', dict(chatId=chat['id'], key=str(uuid.uuid4()), deviceId=device['id']))
+                await devices.copies.tasks[copy['id']]
+                args = dict(chatId=chat['id'], key=str(uuid.uuid4()), copyId=copy['id'], command='python -m unittest -q',
+                            profileSelection={'mode': 'specific', 'profile': 'default'})
+                lookup = dict(chatId=chat['id'], runId=args['key'])
+                transport = self.chats.remote_store()
+                rejection = ConversationError('device', 'The companion refused to start the managed chat')
+                with patch.object(transport, 'create', side_effect=rejection):
+                    refused = await self.chats.execute('connect-project-start', {**args, 'key': str(uuid.uuid4())})
+                    agent = self.chats.project_tests
+                    await agent.tasks[refused['id']]
+                self.assertEqual(agent.get(refused['id'])['status'], 'failed')
+                self.assertEqual(agent.get(refused['id'])['error'], str(rejection))
+                self.assertFalse(agent.pending(device_id=device['id']))
+                call = transport.call
+
+                async def lose_send_ack(name, values):
+                    receipt = await call(name, values)
+                    if name == 'send_conversation_message':
+                        raise OSError('Reply lost after sending the test')
+                    return receipt
+
+                with patch.object(transport, 'call', side_effect=lose_send_ack):
+                    pending = await self.chats.execute('connect-project-start', args)
+                    agent = self.chats.project_tests
+                    await agent.tasks[pending['id']]
+                buffered = agent.get(pending['id'])
+                self.assertEqual(buffered['status'], 'uncertain', buffered)
+                self.assertEqual(buffered['stage'], 'sending', buffered)
+                with self.assertRaisesRegex(ConnectError, 'existing test'):
+                    await self.chats.execute('connect-project-start', {**args, 'key': str(uuid.uuid4())})
+
+                await agent.close()
+                self.chats.project_tests = None
+                await self.chats.execute('connect-project-check', lookup)
+                agent = self.chats.project_tests
+                await asyncio.wait_for(agent.tasks[pending['id']], 25)
+                final = await self.chats.execute('connect-project-check', lookup)
+                self.assertEqual(final['status'], 'completed', final)
+                self.assertEqual(final['childChatId'], buffered['childChatId'])
+                self.assertEqual(final['report']['outcome'], 'passed', final)
+                self.assertEqual(final['report']['checks'][0]['exitCode'], 0)
+                self.assertIn('Ran 1 test', final['report']['checks'][0]['output'])
+                self.assertEqual((Path(final['cwd']) / 'times-ran').read_text(), 'once\n')
+                self.assertFalse((local / 'times-ran').exists())
+                self.assertEqual(await self.chats.execute('connect-project-start', args), final)
+                snapshot = await self.chats.execute('chat-open', dict(chatId=chat['id']))
+                self.assertEqual(next(row for row in snapshot['projectRuns'] if row['id'] == final['id']), final)
+            finally:
+                if self.chats.project_tests:
+                    await self.chats.project_tests.close()
+                for file in receiver.managers.store.glob('*.json'):
+                    reference = json.loads(file.read_text()).get('sessionRef')
+                    if reference:
+                        client = ConversationClient(receiver.managers.store / 'conversations' / file.stem)
+                        await client.terminate_runtime(reference['recovery']['connection_ref']['runtime_ref'], operation_id='cleanup')
+                await asyncio.to_thread(server.shutdown)
+                thread.join()
+                server.server_close()
+                receiver.close()
+
+    def test_project_test_matches_exact_powershell_command_receipts(self):
+        from application.services.project_tests import command_matches
+
+        command = 'echo qualified'
+        powershell = r'"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command '
+        self.assertTrue(command_matches(powershell + "'echo qualified'", command))
+        self.assertTrue(command_matches('pwsh.exe -command "echo qualified"', command))
+        self.assertFalse(command_matches(powershell + "'echo qualified; echo extra'", command))
+        self.assertFalse(command_matches(powershell + "'echo qualified' extra", command))
+        self.assertFalse(command_matches('python -Command "echo qualified"', command))
+
+    @unittest.skipUnless(os.name == 'posix', 'Managed Connect runs on POSIX')
+    async def test_comparison_captures_once_and_recovers_only_the_unconfirmed_machine(self):
+        if importlib.util.find_spec('aixand_connect') is None:
+            self.skipTest('Aixand Connect is missing from the test environment')
+        from threading import Thread
+        from aixand_connect import snapshot
+        from aixand_connect.companion import Receiver, Server
+        from aixand_connect.protocol import ConnectError
+        from aixand_connect.service import Connect
+
+        root = self.root
+        local = root / 'source'
+        local.mkdir()
+        (local / 'test_snapshot.py').write_text(
+            'import unittest\nfrom pathlib import Path\n'
+            'class TestSnapshot(unittest.TestCase):\n'
+            '    def test_once(self):\n'
+            '        with Path("ran").open("a") as runs:\n'
+            '            runs.write("one run\\n")\n'
+        )
+        source = BRIDGE.parents[2] / 'services/connect/tests/fake_codex.py'
+        executable = root / 'codex'
+        executable.write_text(f'#!{sys.executable}\n' + source.read_text())
+        executable.chmod(0o700)
+        (root / '.codex').mkdir()
+        config = root / 'remote.toml'
+        config.write_text(f'[providers.codex]\nexecutable={json.dumps(str(executable))}\n')
+        peers = [dict(id=f'peer-{index}', name=f'Device {index}', ip='127.0.0.1', connected=True) for index in (1, 2)]
+        receivers = []
+        with patch.dict(os.environ, HOME=str(root), AGENT_MANAGER_CONFIG=str(config), AGENT_MANAGER_HOME=str(root / 'remote-agents')):
+            try:
+                devices = self.chats.device_connections = Connect(self.chats.db, self.events.append, self.chats.get,
+                                                                    peers_fetch=lambda *_: peers, allow_loopback=True)
+                await self.chats.execute('connect-configure', dict(apiUrl='https://example.test/api', token='fixture-api-token'))
+                pairs = []
+                for index, peer in enumerate(peers):
+                    remote_root = root / f'projects-{index}'
+                    remote_root.mkdir()
+                    receiver = Receiver(root / f'state-{index}', root / f'receipts-{index}', project_roots=[remote_root],
+                                        manager_python=sys.executable)
+                    server = Server(('127.0.0.1', 0), receiver)
+                    thread = Thread(target=server.serve_forever)
+                    thread.start()
+                    receivers.append((receiver, server, thread))
+                    pairs.append(await self.chats.execute('connect-pair', dict(key=str(uuid.uuid4()), peerId=peer['id'],
+                        name=peer['name'], port=server.server_port, code=receiver.pairing_code())))
+                project = await self.chats.execute('project-create', dict(name='Shared source', path=str(local)))
+                chat = await self.create(projectId=project['id'])
+                args = dict(chatId=chat['id'], key=str(uuid.uuid4()), deviceIds=[pair['id'] for pair in pairs],
+                            command='python -m unittest -q', targetProfiles=[dict(deviceId=pair['id'],
+                                profileSelection={'mode': 'specific', 'profile': 'default'}) for pair in pairs])
+                remote = self.chats.remote_store()
+                call = remote.call
+
+                async def lose_second_send(name, values):
+                    receipt = await call(name, values)
+                    if name == 'send_conversation_message' and values['remote_route']['deviceId'] == pairs[1]['id']:
+                        raise OSError('The second device reply was lost')
+                    return receipt
+
+                with patch.object(snapshot, 'build', wraps=snapshot.build) as capture, patch.object(remote, 'call', side_effect=lose_second_send):
+                    accepted = await self.chats.execute('connect-project-compare', args)
+                    compares = self.chats.project_comparisons
+                    await asyncio.wait_for(compares.tasks[accepted['id']], 25)
+                    self.assertEqual(capture.call_count, 1)
+                original = compares.get(accepted['id'])
+                targets = {item['deviceId']: item for item in original['targets']}
+                self.assertEqual(original['status'], 'uncertain', original)
+                self.assertEqual(targets[pairs[0]['id']]['report']['outcome'], 'passed')
+                second = targets[pairs[1]['id']]
+                self.assertEqual(second['status'], 'uncertain')
+                lookup = dict(chatId=chat['id'], runId=accepted['id'])
+                with self.assertRaisesRegex(ConnectError, 'machine was not found'):
+                    await self.chats.execute('connect-project-check', {**lookup, 'targetId': str(uuid.uuid4())})
+                self.chats.project_comparisons = None
+                await self.chats.execute('connect-project-check', {**lookup, 'targetId': second['id']})
+                compares = self.chats.project_comparisons
+                await asyncio.wait_for(compares.tasks[accepted['id']], 25)
+                result = compares.get(accepted['id'])
+                self.assertEqual(result['status'], 'completed', result)
+                for target in result['targets']:
+                    self.assertEqual(target['snapshotId'], result['snapshotId'])
+                    self.assertEqual(devices.copies.get(target['copyId'], chat['id'])['sha256'], result['snapshot']['sha256'])
+                    self.assertEqual((Path(target['cwd']) / 'ran').read_text(), 'one run\n')
+                self.assertFalse(compares.archive(accepted['id']).exists())
+                reopened = await self.chats.execute('chat-open', dict(chatId=chat['id']))
+                self.assertEqual(reopened['projectRuns'], [compares.public(result)])
+            finally:
+                if self.chats.project_comparisons:
+                    await self.chats.project_comparisons.close()
+                if self.chats.project_tests:
+                    await self.chats.project_tests.close()
+                for receiver, server, thread in receivers:
+                    for file in receiver.managers.store.glob('*.json'):
+                        reference = json.loads(file.read_text()).get('sessionRef')
+                        if reference:
+                            client = ConversationClient(receiver.managers.store / 'conversations' / file.stem)
+                            await client.terminate_runtime(reference['recovery']['connection_ref']['runtime_ref'],
+                                                           operation_id='cleanup')
+                    await asyncio.to_thread(server.shutdown)
+                    thread.join()
+                    server.server_close()
+                    receiver.close()
 
     @unittest.skipUnless(os.name == 'posix', 'Managed Connect runs on POSIX')
     async def test_remote_native_chat_approval_cancel_and_reopen(self):

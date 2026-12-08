@@ -89,9 +89,12 @@ class RemoteChats:
             raise ConversationError('unsupported', 'This remote Chat operation is unavailable')
         action, fields = MUTATIONS[name]
         values = {wire: args[local] for local, wire in fields.items()}
-        operation_id = uuid.uuid5(uuid.NAMESPACE_URL, session_id + ':' + args['operation_id'])
-        values['operationId'] = f'suite-{action}:{operation_id}'
+        values['operationId'] = self.operation_id(session_id, action, args['operation_id'])
         return await self.rpc(route, session_id, HELPER_MUTATIONS.get(action, action), values, mutation=True)
+
+    @staticmethod
+    def operation_id(chat_id, action, key):
+        return f'suite-{action}:{uuid.uuid5(uuid.NAMESPACE_URL, chat_id + ":" + key)}'
 
     @staticmethod
     def verify_session(route, state):
@@ -118,7 +121,7 @@ class RemoteChats:
                       project=project_name(result['cwd'], record.get('deviceOS')), revision=record['revision'] + 1)
         self.chats.save(record)
 
-    async def create(self, args):
+    async def create(self, args, *, instance_id=None, origin_chat_id=None):
         key = identifier(args['key'])
         signature = hashlib.sha256(json.dumps(args, sort_keys=True).encode()).hexdigest()
         try:
@@ -130,6 +133,8 @@ class RemoteChats:
         if record:
             if not record.get('deviceId') or record['signature'] != signature:
                 raise ConversationError('conflict', 'Creation identity already uses different arguments')
+            if instance_id is not None and record['deviceInstanceId'] != instance_id:
+                raise ConversationError('conflict', 'This chat belongs to a different companion instance')
             if record['startupStatus'] == 'completed':
                 return await self.chats.snapshot(key)
         else:
@@ -148,6 +153,8 @@ class RemoteChats:
                 raise ConversationError('unsupported', 'Choose an Agent Manager profile on this device')
             if not device.get('paired') or device.get('revocationPending'):
                 raise ConversationError('device', 'Pair this device before starting a chat')
+            if instance_id is not None and device['instanceId'] != instance_id:
+                raise ConversationError('conflict', 'The copied workspace belongs to a different companion instance')
             cwd = args.get('cwd')
             if not cwd or args.get('mode') not in ('chat', 'work'):
                 raise ConversationError('validation', 'Choose an allowed directory on the companion')
@@ -163,6 +170,8 @@ class RemoteChats:
                           project=project_name(cwd, device.get('os')),
                           mode=args['mode'],
                           title='New conversation', model=None, revision=0, createdAt=now, updatedAt=now)
+            if origin_chat_id is not None:
+                record.update(originChatId=origin_chat_id, parentChatId=origin_chat_id, title='Remote project test')
             self.chats.save(record)
         try:
             result = await self.rpc(record, key, 'create', {name: record[name] for name in

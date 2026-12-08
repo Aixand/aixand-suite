@@ -109,5 +109,9 @@ describe('Connect component download', () => {
     const chunks: Buffer[] = [];
     for await (const chunk of download.getStream()) chunks.push(Buffer.from(chunk));
     expect(Buffer.concat(chunks)).toEqual(bytes);
+    await writeFile(join(directory, 'managed-installers.json'), JSON.stringify([filename, 'aixand-connect-managed-linux-x86_64.tar.gz']));
+    expect(await controller.managedAvailability()).toEqual({
+      available: false, macosArm64: true, windowsX64: false, installers: ['macos-arm64'],
+    });
   });
 });

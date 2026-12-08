@@ -6,7 +6,7 @@ import { ProjectProfile } from './ProjectProfile'
 
 const terminal = (run: ProjectRun) => ['completed', 'failed', 'cancelled'].includes(run.status)
 const labels: Record<string, string> = { queued: 'Queued', preparing: 'Preparing', sending: 'Sending project', staging: 'Preparing folder',
-  starting: 'Starting tests', running: 'Testing', waiting: 'Needs your response', uncertain: 'Unconfirmed', failed: 'Could not finish', cancelled: 'Stopped', completed: 'Review result' }
+  starting: 'Starting tests', running: 'Testing', waiting: 'Needs your response', checking: 'Checking status', uncertain: 'Unconfirmed', failed: 'Could not finish', cancelled: 'Stopped', completed: 'Review result' }
 const outcomes: Record<string, string> = { passed: 'Passed', failed: 'Failed', blocked: 'Blocked', unconfirmed: 'Review result' }
 
 export function ProjectComparisonCard({ run, connected, onAction, onOpen }: {
@@ -19,8 +19,9 @@ export function ProjectComparisonCard({ run, connected, onAction, onOpen }: {
   const targets = run.targets ?? []
   const finished = targets.filter(terminal).length
   const passed = targets.filter((target) => target.report?.outcome === 'passed').length
-  const state = run.status === 'preparing' ? 'Preparing shared snapshot' : run.status === 'completed' ? 'Results ready'
-    : run.status === 'failed' ? 'Comparison failed' : run.status === 'cancelled' ? 'Stopped' : 'Comparing machines'
+  const state = ['preparing', 'queued'].includes(run.status) ? 'Preparing shared snapshot' : run.status === 'completed' ? 'Results ready'
+    : run.status === 'failed' ? 'Comparison failed' : run.status === 'cancelled' ? 'Stopped'
+    : run.status === 'uncertain' ? 'Check machine status' : 'Comparing machines'
   async function act(action: 'cancel' | 'check', targetId?: string) {
     setBusy(true); setError('')
     try { await onAction?.(run.id, action, targetId) } catch (cause) { setError((cause as Error).message) }
@@ -29,6 +30,7 @@ export function ProjectComparisonCard({ run, connected, onAction, onOpen }: {
   return <article className="connect-transfer connect-comparison" aria-label={`Project comparison: ${run.project}`}>
     <div className="connect-row"><strong>{run.project} across {targets.length} machines</strong><Badge>{state}</Badge></div>
     <p>{finished} of {targets.length} finished · {passed} passed</p>
+    {run.command && <p className="connect-path">Test command <code>{run.command}</code></p>}
     {run.snapshotId && <details><summary>Shared source snapshot</summary>
       <p>{run.fileCount} source files · {fileSize(run.sourceBytes ?? 0)}</p>
       <p className="connect-path">Source identity: <code>{run.snapshotId}</code></p>
@@ -40,7 +42,8 @@ export function ProjectComparisonCard({ run, connected, onAction, onOpen }: {
       {target.status === 'sending' && <progress aria-label={`Project transfer to ${target.device}`} max={Math.max(1, target.size)} value={target.bytesSent} />}
       {target.cwd && <details><summary>Workspace and test details</summary><p className="connect-path"><code>{target.cwd}</code></p>
         {!!target.report?.checks.length && <ul>{target.report.checks.map((check, index) => <li className="connect-path" key={index}>
-          <code>{check.command}</code> · {check.exitCode === null ? 'Not run' : `Exit ${check.exitCode}`}</li>)}</ul>}
+          <code>{check.command}</code> · {check.exitCode === null ? 'Not run' : `Exit ${check.exitCode}`}
+          {check.output && <pre className="connect-command-output">{check.output}</pre>}</li>)}</ul>}
       </details>}
       {target.report && <p>{target.report.summary}</p>}
       {target.error && <p>{target.error}</p>}

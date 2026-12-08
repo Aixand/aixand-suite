@@ -472,7 +472,7 @@ class Handler(BaseHTTPRequestHandler):
     do_GET = do_POST = do_PUT = do_DELETE = run_request
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description="Receive files and run remote Codex chats over your NetBird network")
     from . import __version__
     parser.add_argument("--version", action="version", version=__version__)
@@ -485,7 +485,7 @@ def main():
     parser.add_argument("--project-root", action="append", default=[], help="Enable remote Codex chats inside this existing directory; repeat for multiple roots")
     parser.add_argument("--codex", help="Path to the Codex executable on this device")
     parser.add_argument("--manager-python", help="Python interpreter containing the optional Manager SDKs; detected from installed manager CLIs by default")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if not 1 <= args.port <= 65535 or not 1 <= args.max_gib <= 1024:
         parser.error("Invalid port or size limit")
     def stop(_signum, _frame):

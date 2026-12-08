@@ -57,6 +57,19 @@ export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
     return bin_dir / 'aixand-connect', bin_dir / 'agent'
 
 
+def installer(root, *, windows=WINDOWS):
+    shutil.copy2(ROOT / 'companion_install.py', root / 'install.py')
+    if windows:
+        (root / 'install.cmd').write_text(
+            '@echo off\nsetlocal DisableDelayedExpansion\n'
+            '"%~dp0python\\python.exe" -I -X utf8 -B "%~dp0install.py" %*\n', encoding='ascii')
+    else:
+        path = root / 'install.sh'
+        path.write_text('#!/bin/sh\nset -eu\nroot=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\n'
+                        'exec "$root/python/bin/python3" -I -B "$root/install.py" "$@"\n')
+        path.chmod(0o755)
+
+
 def build(python_root, wheelhouse, output):
     if output.exists() or output.is_symlink():
         raise ValueError('Choose a new output directory')
@@ -93,7 +106,9 @@ def build(python_root, wheelhouse, output):
             metadata.unlink()
         subprocess.run([python, '-I', '-B', ROOT / 'build_companion.py', bundle / 'companion.pyz'], check=True)
         connect, agent = launchers(bundle)
+        installer(bundle)
         inventory['connect'] = subprocess.check_output([connect, '--version'], text=True).strip()
+        inventory['installer'] = 1
         subprocess.run([agent, '--version'], check=True)
         inventory['wheels'] = {}
         for wheel in wheels:

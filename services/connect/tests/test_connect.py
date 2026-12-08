@@ -324,7 +324,8 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         device = await self.pair(); (self.project / 'data.bin').write_bytes(b'data')
         row = await self.send(device)
         row.update(status='sending', destination=None); self.service.save(row)
-        restarted = Connect(self.db, self.events.append, lambda _: self.chat, peers_fetch=lambda *_: self.peers)
+        restarted = Connect(self.db, self.events.append, lambda _: self.chat,
+                            peers_fetch=lambda *_: self.peers, allow_loopback=True)
         self.assertEqual(restarted.get(row['id'])['status'], 'uncertain')
         recovered = await restarted.check(row['id'], self.chat_id)
         self.assertEqual(recovered['status'], 'completed')

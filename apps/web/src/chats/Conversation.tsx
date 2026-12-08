@@ -10,7 +10,7 @@ import { toolCardEntries, type ToolCard } from './toolCardEntries'
 import { supervisionItems } from './history'
 import { TransferCard } from '../connect/TransferCard'
 import { ProjectRunCard } from '../connect/ProjectRunCard'
-import type { ProjectRun, Transfer } from '../connect/model'
+import type { ProjectRun, ProjectTestRequest, Transfer } from '../connect/model'
 import { DiscoveryCards } from '../projects/DiscoveryCards'
 import type { Discovery } from '../projects/model'
 import type { ChatLaunch, ChatRequest, ChatSnapshot } from './model'
@@ -58,7 +58,7 @@ export function AgentRequest({ request, disabled, onAnswer }: {
   </section>
 }
 
-export function Conversation({ agentActions = [], agents, navigate, chat, disabled, onAnswer, launches = [], connected = true, onOpenChat, workflows = [], onInbox, onWorkflowAction, onViewWorkflow, discoveries = [], onViewDiscovery, transfers = [], onTransferAction, projectRuns = [], onProjectRunAction, onLoadOlder, onLoadNewer, onLatest, onReadLatest }: {
+export function Conversation({ agentActions = [], agents, navigate, chat, disabled, onAnswer, launches = [], connected = true, onOpenChat, workflows = [], onInbox, onWorkflowAction, onViewWorkflow, discoveries = [], onViewDiscovery, transfers = [], onTransferAction, projectRuns = [], onProjectRunAction, onStartProjectTest, onLoadOlder, onLoadNewer, onLatest, onReadLatest }: {
   onReadLatest?: (chatId: string, turnId: string) => Promise<unknown>
   agentActions?: ManagementAction[]
   agents?: AgentsModel
@@ -75,6 +75,7 @@ export function Conversation({ agentActions = [], agents, navigate, chat, disabl
   onViewWorkflow?: (key: string) => void
   projectRuns?: ProjectRun[]
   onProjectRunAction?: (id: string, action: 'cancel' | 'check', targetId?: string) => Promise<unknown>
+  onStartProjectTest?: (copyId: string, request: ProjectTestRequest) => Promise<unknown>
   transfers?: Transfer[]
   onTransferAction?: (id: string, action: 'cancel' | 'check') => Promise<unknown>
   discoveries?: Discovery[]
@@ -289,7 +290,8 @@ export function Conversation({ agentActions = [], agents, navigate, chat, disabl
             if (entry.kind === 'card') {
               const card = entry.card
               if (card.kind === 'agentManagement') return <AgentManagementCard key={card.value.id} action={card.value} agents={agents!} navigate={navigate!} />
-              if (card.kind === 'projectRun') return <ProjectRunCard key={`projectRun:${card.value.id}`} run={card.value} connected={connected} onAction={onProjectRunAction} onOpen={onOpenChat} />
+              if (card.kind === 'projectRun') return <ProjectRunCard key={`projectRun:${card.value.id}`} run={card.value} connected={connected} agents={agents}
+                onAction={onProjectRunAction} onOpen={onOpenChat} onStartTest={onStartProjectTest} />
               if (card.kind === 'transfer') return <TransferCard key={`transfer:${card.value.id}`} transfer={card.value} connected={connected} onAction={onTransferAction} />
               if (card.kind === 'discovery') return <DiscoveryCards key={`discovery:${card.value.id}`} jobs={[card.value]} connected={connected} onView={onViewDiscovery!} />
               if (card.kind === 'launch') return <LaunchCards key={`launch:${card.value.id}`} launches={[card.value]} connected={connected} onOpen={onOpenChat!} />

@@ -19,6 +19,7 @@ from .protocol import CHUNK, MAX_FILE, PORT, ConnectError, ConnectHTTPError, add
 ACTIVE = {"preparing", "sending", "cancelling"}
 DEVICE_OPERATIONS = frozenset({"connect-status", "connect-configure", "connect-peers", "connect-devices",
                                "connect-pair", "connect-revoke", "connect-forget"})
+TRANSFER_OPERATIONS = frozenset({"connect-transfers", "connect-send", "connect-check", "connect-cancel"})
 
 
 def label(value):
@@ -126,6 +127,8 @@ class Connect:
                 row.update(status="uncertain" if row["status"] != "preparing" else "failed",
                            error="Suite restarted. Check delivery before retrying." if row["status"] != "preparing" else "Suite restarted before sending the file.")
                 self.save(row, emit=False)
+        from .project_copies import ProjectCopies
+        self.copies = ProjectCopies(self)
 
     def config(self):
         row = self.db.execute("SELECT record FROM connect_settings WHERE id=1").fetchone()
@@ -189,7 +192,7 @@ class Connect:
             raise ConnectError("Reach this device at its saved NetBird address and try again")
         return host
 
-    async def remote_request(self, key, path, body=None, *, instance_id=None, timeout=5, mutation=False):
+    async def remote_request(self, key, path, body=None, *, instance_id=None, timeout=5, mutation=False, capability=None):
         device = self.device(key)
         if not device.get("paired") or device.get("revocationPending"):
             raise ConnectError("This device needs an active pairing")
@@ -204,6 +207,8 @@ class Connect:
         capabilities = info.get('capabilities')
         if path.startswith('/v1/managers/sessions/') and (not isinstance(capabilities, dict) or capabilities.get('managedChat') is not True):
             raise ConnectError("Update the companion and configure a project root to use managed Chat")
+        if capability and (not isinstance(capabilities, dict) or capabilities.get(capability) is not True):
+            raise ConnectError("Configure a project root on the companion before copying a project")
         try:
             return await asyncio.to_thread(request, *endpoint, 'GET' if body is None else 'POST', path, body, timeout=timeout)
         except ConnectHTTPError:
@@ -272,8 +277,8 @@ class Connect:
 
     async def pair(self, args):
         async with self.device_lock:
-            if self.tasks:
-                raise ConnectError("Wait for active transfers before pairing devices")
+            if self.transfer_slots_used():
+                raise ConnectError("Wait for active transfers and project copies before pairing devices")
             peer = next((p for p in await self.peers() if p["id"] == args["peerId"]), None)
             if not peer or not peer["connected"]:
                 raise ConnectError("Select an online device from your NetBird peer list")
@@ -298,6 +303,8 @@ class Connect:
                 raise ConnectError("This pairing attempt belongs to different device settings")
             if retained and retained.get("paired"):
                 return self.public_device(retained)
+            if previous and self.copies.pending(device_id=previous["id"]):
+                raise ConnectError("Resolve pending project copies before changing this pairing")
             device = {**intent, "id": previous["id"] if previous else str(uuid.uuid4()), "paired": False,
                       "pairKey": key, "token": retained["token"] if retained else secrets.token_urlsafe(32)}
             self.save_device({**previous, "pendingPair": device} if previous and previous.get("paired") else device)
@@ -322,6 +329,8 @@ class Connect:
                 raise ConnectError("Finish pairing before revoking this device")
             if self.pending_for(key):
                 raise ConnectError("Resolve active or uncertain transfers before revoking access")
+            if self.copies.pending(device_id=key):
+                raise ConnectError("Resolve pending project copies before revoking access")
             host = await self.paired_host(device)
             self.save_device({**device, "revocationPending": True})
 
@@ -361,6 +370,8 @@ class Connect:
                 raise ConnectError("Use Revoke access so the companion removes Suite's credential")
             if self.pending_for(device["id"]):
                 raise ConnectError("Resolve active or uncertain transfers before removing this device")
+            if self.copies.pending(device_id=key):
+                raise ConnectError("Resolve pending project copies before removing this device")
             host = await self.paired_host(device)
             try:
                 info = await asyncio.to_thread(request, host, device["port"], device["token"], "GET", "/v1/info")
@@ -393,6 +404,10 @@ class Connect:
         return [row for (raw,) in self.db.execute("SELECT record FROM connect_transfers")
                 if (row := json.loads(raw))["deviceId"] == device_id and row["status"] in ACTIVE | {"uncertain"}]
 
+    def has_pending_transfers(self, chat_id):
+        return any(json.loads(raw)["status"] in ACTIVE | {"uncertain"} for (raw,) in
+                   self.db.execute("SELECT record FROM connect_transfers WHERE chat=?", (chat_id,)))
+
     def save(self, row, *, emit=True):
         row["revision"] = row.get("revision", 0) + 1
         row["updatedAt"] = time.time() * 1000
@@ -409,16 +424,25 @@ class Connect:
         row.update(changes)
         self.save(row)
 
-    async def send(self, source, args, turn=None, call=None):
-        if self.closing:
-            raise ConnectError("Aixand Connect is shutting down")
-        if self.device_lock.locked():
-            raise ConnectError("Wait for device pairing to finish before sending")
+    def saved_project(self, source):
+        if source.get("deviceId"):
+            raise ConnectError("Send files from a project on the Suite Server")
         if not source.get("projectId"):
             raise ConnectError("Open a chat in a saved project before sending a file")
         project = self.db.execute("SELECT path FROM projects WHERE id=?", (source["projectId"],)).fetchone()
         if not project or Path(project[0]).resolve() != Path(source["cwd"]).resolve():
             raise ConnectError("This chat's saved project is unavailable or has moved")
+        return project[0]
+
+    def transfer_slots_used(self):
+        return len(self.tasks) + len(self.copies.tasks)
+
+    async def send(self, source, args, turn=None, call=None):
+        if self.closing:
+            raise ConnectError("Aixand Connect is shutting down")
+        if self.device_lock.locked():
+            raise ConnectError("Wait for device pairing to finish before sending")
+        project = self.saved_project(source)
         device = self.device(args["deviceId"])
         if not device.get("paired") or device.get("revocationPending"):
             raise ConnectError("This device needs an active pairing before it can receive files")
@@ -432,11 +456,11 @@ class Connect:
             return {**json.loads(previous[0]), "accepted": True}
         if any(row["name"] == name for row in self.pending_for(device["id"])):
             raise ConnectError("A transfer to that filename is active or unconfirmed. Inspect it before sending again")
-        if len(self.tasks) >= 4:
-            raise ConnectError("Four transfers are already active; wait for one to finish")
+        if self.transfer_slots_used() >= 4:
+            raise ConnectError("Four transfers or project copies are active. Wait for one to finish")
         # Validate source before accepting, without hashing on the event loop.
         try:
-            stream, info = open_source(project[0], path)
+            stream, info = open_source(project, path)
             stream.close()
         except OSError:
             raise ConnectError("Source is unavailable or contains a symbolic link; select a regular project file") from None
@@ -447,12 +471,12 @@ class Connect:
                "destination": None, "error": None, "createdAt": now, "signature": signature}
         self.save(row)
         control = self.controls[row["id"]] = Control()
-        task = asyncio.create_task(self.run(row["id"], project[0], device, control))
+        task = asyncio.create_task(self.run(row["id"], project, device, control))
         self.tasks[row["id"]] = task
         task.add_done_callback(lambda _task: (self.tasks.pop(row["id"], None), self.controls.pop(row["id"], None)))
         return {**row, "accepted": True}
 
-    def transfer(self, row, root, device, control, progress):
+    def transfer(self, row, root, device, control, progress, *, capability="files"):
         attempted = False
         try:
             with open_source(root, row["source"])[0] as stream:
@@ -468,6 +492,10 @@ class Connect:
                 sha256 = checksum.hexdigest()
                 info = request(device["ip"], device["port"], device["token"], "GET", "/v1/info")
                 self.verify_info(device, info)
+                capabilities = info.get("capabilities", {"files": True})
+                if not isinstance(capabilities, dict) or capabilities.get(capability) is not True:
+                    raise ConnectError("This device does not accept files" if capability == "files"
+                                       else "Configure a project root on the companion before copying a project")
                 if before.st_size > info["maxBytes"]:
                     raise ConnectError("File exceeds this device's receiving limit")
                 request(device["ip"], device["port"], device["token"], "POST", "/v1/validate",
@@ -558,17 +586,23 @@ class Connect:
             return row
         device = self.device(row["deviceId"])
         try:
-            peer = next((p for p in await self.peers() if p["id"] == device["peerId"]), None)
-            if not peer or not peer["connected"] or peer["ip"] != device["ip"]:
-                raise ConnectError("Device is offline or its NetBird address changed")
-            info = await asyncio.to_thread(request, device["ip"], device["port"], device["token"], "GET", "/v1/info")
-            self.verify_info(device, info)
-            receipt = await asyncio.to_thread(request, device["ip"], device["port"], device["token"], "DELETE" if cancel else "GET", "/v1/transfers/" + key)
-            row.update(self.receipt(row, receipt, row["sha256"], row["size"]))
-            self.save(row)
+            receipt = await self.transfer_receipt(device, key, cancel=cancel)
+            row = self.get(key, chat_id)
+            if row["status"] == "uncertain":
+                row.update(self.receipt(row, receipt, row["sha256"], row["size"]))
+                self.save(row)
         except (OSError, ValueError, http.client.HTTPException):
             raise ConnectError("Delivery is still unconfirmed. Check the companion before retrying") from None
         return row
+
+    async def transfer_receipt(self, device, key, *, cancel=False):
+        host = await self.paired_host(device)
+        endpoint = (host, device["port"], device["token"])
+        info = await asyncio.to_thread(request, *endpoint, "GET", "/v1/info")
+        self.verify_info(device, info)
+        if self.device(device["id"]) != device:
+            raise ConnectError("Device pairing changed while checking the companion")
+        return await asyncio.to_thread(request, *endpoint, "DELETE" if cancel else "GET", "/v1/transfers/" + identifier(key))
 
     async def execute(self, op, args):
         if op == "connect-status":
@@ -610,4 +644,4 @@ class Connect:
         self.closing = True
         for control in self.controls.values():
             control.cancel()
-        await asyncio.gather(*self.tasks.values(), return_exceptions=True)
+        await asyncio.gather(*self.tasks.values(), self.copies.close(), return_exceptions=True)

@@ -35,8 +35,15 @@ export type ProjectRun = {
   profileSelection?: DeviceProfileSelection; profileDecision?: ProfileDecision | null; selectedProfile?: string | null; executionRoute?: string
   status: string; stage: string; bytesSent: number; size: number; snapshotId: string | null
   cwd: string | null; fileCount?: number; sourceBytes?: number; excludedCount?: number; gitIgnored?: boolean
+  command?: string
   cancelRequested: boolean; error: string | null; revision: number; createdAt: number; updatedAt: number
-  report: { outcome: 'passed' | 'failed' | 'blocked' | 'unconfirmed'; summary: string; checks: { command: string; exitCode: number | null }[] } | null
+  report: { outcome: 'passed' | 'failed' | 'blocked' | 'unconfirmed'; summary: string; checks: { command: string; exitCode: number | null; output?: string }[] } | null
+}
+
+export type ProjectTestRequest = { key: string; command: string; profileSelection: DeviceProfileSelection }
+export type ComparisonRequest = {
+  key: string; deviceIds: [string, string]; command: string
+  targetProfiles: { deviceId: string; profileSelection: DeviceProfileSelection }[]
 }
 
 export type DeviceManagers = {

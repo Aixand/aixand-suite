@@ -8,7 +8,7 @@ the Suite host to the companion; the browser and model do not carry them.
 
 ## Implementation status
 
-The authenticated agents gateway routes Connect settings, pairing, device status, and revocation to the Connect registry. It also routes managed Codex Chat to the receiver's Agent Manager and Conversation Manager. Suite pins the paired receiver instance and chat session, then reads the device's retained journal on reconnect. Transfer, project-run, and comparison entries below describe their intended routing. See [source coverage](../implementation-status.md).
+The authenticated agents gateway routes device management, remote Codex Chat, file transfers, project copies, tests, and comparisons. Suite pins the paired receiver and conversation identities and reads the device journal on reconnect. See [source coverage](../implementation-status.md).
 
 ```mermaid
 flowchart TD
@@ -51,24 +51,22 @@ flowchart TD
 | Routing | `chat-create` with `deviceId` uses [remote_chats.py](../../agent-bridge/application/services/remote_chats.py). It pins the receiver and selects an Auto or named device profile for managed Codex |
 | Native execution | One stdio `codex app-server` per live chat; four-process cap; bounded buffers; allowlisted requests and durable mutation receipts |
 | Reconnect | Reload retained thread history/approvals; a buffer gap requires reopening; never replay uncertain input or fall back to the Suite host |
-| Project copy | `copy_project_to_device`; `connect-project-copy/start/check/cancel`; needs `projectSnapshots`, no Codex or execution arguments |
-| Project test | `test_project_on_device`; `project_runs.py` journals delivery/publication and linked chat; default access is Workspace write |
+| Project copy | `connect-project-copy/check/cancel` requires `projectSnapshots`. The copy ends at a verified remote folder |
+| Project test | `connect-project-start/check/cancel` uses an existing verified copy from the same chat, an explicit command, and a managed Codex profile. The linked chat uses Workspace write with approvals |
 | Snapshot | `snapshot.py` builds a bounded ZIP with checksums, exclusions, portable-path validation; `project_workspace.py` publishes under a new UUID in the first project root |
 | Repeated preparation | Return the existing workspace, preserving remote edits; a lost response never creates another test turn |
-| Result/control | `get_project_run` exposes the confirmed `cwd`; `cancel_project_run` handles copies/tests, scoped to origin |
-| Passing report | Requires actual native command evidence from the assigned turn; missing/malformed reports remain unconfirmed |
+| Result/control | The origin chat shows the retained run, verified folder, and link to the remote chat |
+| Passing report | One matching command execution from the assigned native turn supplies the exit code and bounded output. Missing evidence keeps the result unconfirmed |
 
 ### Multi-machine comparison
 
 | Property | Rule |
 | --- | --- |
-| Entry | `test_project_across_devices`, `list_project_test_targets`; gateway `connect-project-compare` / `connect-project-targets` |
-| Targets | Two to four target records in one parent journal/card; one packaged snapshot, matching manifest/archive identities |
-| Scheduling | Two active target jobs; others queue; target updates advance the parent revision |
-| Suite host | Private `project-workspaces/<database>/<target>` extraction; journal-checked internal snapshot override, never browser-supplied |
-| Isolation | No tests run in the original source directory; neither copies nor remote edits sync back |
-| Control | Check, Stop, approval, failure, and report are per target; `targetId` must belong to the comparison |
-| Restart | Unfinished targets become uncertain; Check reuses snapshot/chats without repeating unconfirmed submissions |
+| Entry | The saved-project chat submits `connect-project-compare` with two paired device IDs and one command |
+| Targets | Both workspace receipts use the same manifest and archive SHA-256. Each device uses its selected Agent Manager profile |
+| Isolation | Each companion publishes its own copy and starts a linked managed conversation in that copy |
+| Control | Check and Stop accept the comparison ID and an optional target ID. Each machine’s approval and command result belongs to its linked chat |
+| Restart | Suite reloads the shared snapshot identity and the per-device work. Check reads the existing copy or test receipt |
 
 ## Optional device managers
 

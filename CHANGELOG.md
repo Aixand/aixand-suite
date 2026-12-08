@@ -14,6 +14,38 @@ differ; release entries identify the affected components.
 - Separates update-feed revisions from compiled package sequences so renewing
   signed metadata does not reinstall unchanged applications.
 
+## 0.3.0-beta.2 (private candidate)
+
+- Recognizes PowerShell command receipts in Connect project tests and comparisons.
+- Records a device's confirmed refusal to start as a failed test so the pairing
+  can be changed. Tests with uncertain delivery can still be checked after reconnecting.
+- Qualified the Apple silicon companion for first-time pairing, verified file
+  transfer, upgrade from the portable companion with retained chat history, and
+  revocation.
+- Use Codex CLI 0.166.0 for managed remote chats and comparisons in this candidate.
+
+## 0.3.0-beta.1 (private candidate)
+
+- Pair a device from Devices settings and install its managed companion for the current user.
+- Open a remote Codex chat, send a file with a checksum receipt, or copy a saved project to a paired device.
+- Run one test in a verified copy or compare the same snapshot and command on two devices. Chat keeps each result, exit code, output, and remote chat link.
+- The Linux x86-64 Suite build was qualified with an Arch Linux and Windows x86-64 receiver. The checks covered fresh install, upgrade with retained pairing and chat history, comparison recovery after a receiver restart, and revocation.
+
+## 0.3.0-alpha.4 (private candidate)
+
+- Compares one source snapshot and test command across two paired devices.
+- Adds a per-user managed companion installer that keeps receiver settings and pairing across upgrades.
+
+## 0.3.0-alpha.3 (private candidate)
+
+- Copies a saved project into an isolated folder on a paired device.
+- Runs a test in a verified copy and retains the native command output and exit code in Chat.
+
+## 0.3.0-alpha.2 (private candidate)
+
+- Sends a file from a saved project chat to a paired device. Chat shows transfer
+  progress, cancellation, and the verified delivery receipt across reconnects.
+
 ## 0.3.0-alpha.1 (private candidate)
 
 - Adds paired-device management and remote Codex Chat with Agent Manager

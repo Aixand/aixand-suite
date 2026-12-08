@@ -27,6 +27,8 @@ import { NewProject } from '../projects/NewProject'
 import { ProjectFilesPane, ProjectFilesResize } from '../projects/ProjectFilesPane'
 import { projectFilesCompact, subscribeProjectFilesLayout } from '../projects/files'
 import { RemoteChatDialog } from '../connect/RemoteChatDialog'
+import { ProjectDeviceDialog } from '../connect/ProjectDeviceDialog'
+import { ProjectComparisonDialog } from '../connect/ProjectComparisonDialog'
 import { DiscoverProjects } from '../projects/DiscoverProjects'
 import { SessionForm } from '../sessions/SessionForm'
 import { McpConnections, McpServerList, McpSummary } from '../agents/mcp'
@@ -2059,6 +2061,12 @@ function ChatSurface({ workspace: w, navigate, chatId, supervisionId, supervisin
         </div>
         <div className="command-toolbar-actions">
           {!activePreview && <Tooltip content="Remote chat"><Button variant="ghost" size="sm" iconOnly aria-label="Remote chat" disabled={busy || w.agents.status !== 'connected'} onPress={() => setRemoteChatOpen(true)}><Icon name="monitor" /></Button></Tooltip>}
+          {activeChat?.fileTransfersAvailable && <ProjectDeviceDialog key={`send-file:${activeChat.id}`} kind="file" agents={w.agents}
+            project={activeChat.project} onSubmit={(request) => w.chats.sendFile(activeChat.id, request)} />}
+          {activeChat?.projectCopyAvailable && <ProjectDeviceDialog key={`copy-project:${activeChat.id}`} kind="project" agents={w.agents}
+            project={activeChat.project} onSubmit={({ key, deviceId }) => w.chats.copyProject(activeChat.id, { key, deviceId })} />}
+          {activeChat?.projectCopyAvailable && <ProjectComparisonDialog key={`compare-tests:${activeChat.id}`} agents={w.agents}
+            onStart={request => w.chats.compareProjectTests(activeChat.id, request)} />}
           {filesProject && (compactFiles ? <Sheet title="Project files" side="end" bodyClassName="project-files-sheet-body"
             open={mobileFilesOpen} onOpenChange={setMobileFilesOpen}
             trigger={<Button variant="ghost" size="sm" iconOnly aria-label="Show project files"><Icon name="panel-right" /></Button>}>
@@ -2099,6 +2107,9 @@ function ChatSurface({ workspace: w, navigate, chatId, supervisionId, supervisin
           onLatest={() => w.chats.latest(activeChat.id)}
           projectRuns={w.chats.projectRuns[activeChat.id] ?? []}
           onProjectRunAction={(id, action, targetId) => w.chats.projectRunAction(activeChat.id, id, action, targetId)}
+          onStartProjectTest={activeChat.projectCopyAvailable
+            ? (copyId, request) => w.chats.startProjectTest(activeChat.id, copyId, request)
+            : undefined}
           transfers={w.chats.transfers[activeChat.id] ?? []}
           onTransferAction={(id, action) => w.chats.transferAction(activeChat.id, id, action)}
           discoveries={w.projects.discoveries.filter((job) => job.origin.kind === 'chat' && job.origin.id === activeChat.id)}

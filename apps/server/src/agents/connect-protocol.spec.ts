@@ -10,7 +10,8 @@ describe('Aixand Connect gateway contract', () => {
     for (const extra of [{ host: '169.254.169.254' }, { token: 'secret' }, { command: 'sh' }, { destination: '/etc/passwd' }, { deviceId: 'anything' }])
       expect(valid('connect-send', { ...args, ...extra })).toBe(false);
     expect(valid('connect-cancel', { transferId: id, chatId: id })).toBe(true);
-    expect(valid('connect-check', { transferId: id })).toBe(true);
+    expect(valid('connect-check', { transferId: id, chatId: id })).toBe(true);
+    expect(valid('connect-check', { transferId: id })).toBe(false);
   });
 
   it('bounds pairing and keeps its credential separate from transfer arguments', () => {
@@ -52,10 +53,11 @@ describe('Aixand Connect gateway contract', () => {
     expect(valid('connect-managers-inspect', { deviceId: id, host: '127.0.0.1' })).toBe(false);
   });
 
-  it('starts project tests with paired and saved identities only', () => {
-    const args = { key: id, chatId: id, deviceId: id, projectId: id, instruction: 'Run tests', permissionMode: 'workspace-write' };
+  it('starts project tests with a verified copy identity and one test command', () => {
+    const args = { key: id, chatId: id, copyId: id, command: 'python -m unittest -q' };
     expect(valid('connect-project-start', args)).toBe(true);
-    for (const extra of [{ host: '127.0.0.1' }, { token: 'secret' }, { cwd: '/tmp' }, { projectId: 'bad' }, { instruction: 'x'.repeat(24001) }])
+    for (const extra of [{ host: '127.0.0.1' }, { token: 'secret' }, { cwd: '/tmp' }, { deviceId: id },
+      { permissionMode: 'full-access' }, { copyId: 'bad' }, { command: '' }, { command: 'a\nb' }, { command: 'x'.repeat(2001) }])
       expect(valid('connect-project-start', { ...args, ...extra })).toBe(false);
     expect(valid('connect-project-check', { chatId: id, runId: id })).toBe(true);
     expect(valid('connect-project-cancel', { chatId: id, runId: id })).toBe(true);
@@ -70,23 +72,22 @@ describe('Aixand Connect gateway contract', () => {
       expect(valid('connect-project-copy', { ...args, ...extra })).toBe(false);
   });
   it('validates device selection policies and bounded per-target overrides', () => {
-    const args = { key: id, chatId: id, deviceId: id };
-    for (const profileSelection of [{ mode: 'auto' }, { mode: 'direct' }, { mode: 'specific', profile: 'auto' }])
+    const args = { key: id, chatId: id, copyId: id, command: 'python -m unittest -q' };
+    for (const profileSelection of [{ mode: 'auto' }, { mode: 'specific', profile: 'auto' }])
       expect(valid('connect-project-start', { ...args, profileSelection })).toBe(true);
     for (const profileSelection of [{ mode: 'specific' }, { mode: 'auto', profile: 'work' },
-      { mode: 'controller' }, { mode: 'specific', profile: '../work' }, { mode: 'auto', env: {} }])
+      { mode: 'direct' }, { mode: 'controller' }, { mode: 'specific', profile: '../work' }, { mode: 'auto', env: {} }])
       expect(valid('connect-project-start', { ...args, profileSelection })).toBe(false);
-    const matrix = { key: id, chatId: id, deviceIds: [id], includeHost: true,
+    const matrix = { key: id, chatId: id, deviceIds: [id, crypto.randomUUID()], command: 'python -m unittest -q',
       targetProfiles: [{ deviceId: id, profileSelection: { mode: 'specific', profile: 'personal' } }] };
     expect(valid('connect-project-compare', matrix)).toBe(true);
     expect(valid('connect-project-compare', { ...matrix, targetProfiles: Array(5).fill(matrix.targetProfiles[0]) })).toBe(false);
   });
-  it('compares selected paired machines and optionally the Suite host with scoped controls', () => {
-    const args = { key: id, chatId: id, projectId: id, deviceIds: [id], includeHost: true };
-    expect(valid('connect-project-targets', {})).toBe(true);
+  it('compares two distinct paired machines using a single command and scoped controls', () => {
+    const args = { key: id, chatId: id, deviceIds: [id, crypto.randomUUID()], command: 'python -m unittest -q' };
     expect(valid('connect-project-compare', args)).toBe(true);
-    for (const extra of [{ deviceIds: [] }, { deviceIds: ['bad'] }, { deviceIds: Array(5).fill(id) },
-      { includeHost: 'yes' }, { cwd: '/tmp' }, { host: '127.0.0.1' }, { _projectSnapshot: id }])
+    for (const extra of [{ deviceIds: [] }, { deviceIds: ['bad'] }, { deviceIds: [id, id] }, { deviceIds: Array(5).fill(id) },
+      { includeHost: true }, { cwd: '/tmp' }, { host: '127.0.0.1' }, { _projectSnapshot: id }, { command: 'foo\nbar' }])
       expect(valid('connect-project-compare', { ...args, ...extra })).toBe(false);
     for (const op of ['connect-project-check', 'connect-project-cancel']) {
       expect(valid(op, { chatId: id, runId: id, targetId: id })).toBe(true);

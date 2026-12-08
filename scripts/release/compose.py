@@ -11,7 +11,7 @@ from pathlib import Path
 
 from assemble import host_target, inspect, native_assemble
 from components import normalize_version, relative, require
-from connect_payload import MANAGED
+from connect_payload import INSTALLERS, MANAGED
 from stage import copy
 
 from artifacts import digest_file, verify
@@ -47,7 +47,8 @@ def compose(runtime, lock, output):
         elif name == 'vox':
             require(files and all(p.startswith('python/') for p in files), 'Unexpected Vox payload')
         elif name == 'connect':
-            require(files in ({'companion.pyz'}, {'companion.pyz', *MANAGED}), 'Unexpected Connect payload')
+            require(files in ({'companion.pyz'}, {'companion.pyz', *MANAGED},
+                              {'companion.pyz', *MANAGED, INSTALLERS}), 'Unexpected Connect payload')
         else:
             require({'index.html', 'recovery.html'} <= files, 'Incomplete Web payload')
         manifests[name] = manifest
@@ -71,9 +72,9 @@ def compose(runtime, lock, output):
             mappings = [('python', 'voice/python')]
         elif name == 'connect':
             require(not (staged / 'connect').is_symlink(), 'Composition destination has a redirected parent')
-            mappings = [(path, 'connect/' + path) for path in ('companion.pyz', *MANAGED)
+            mappings = [(path, 'connect/' + path) for path in ('companion.pyz', *MANAGED, INSTALLERS)
                         if (extracted / path).is_file()]
-            for path in MANAGED:
+            for path in (*MANAGED, INSTALLERS):
                 # A base-only replacement must not advertise the older managed builds.
                 (staged / 'connect' / path).unlink(missing_ok=True)
         else:
