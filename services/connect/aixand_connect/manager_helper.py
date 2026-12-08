@@ -71,7 +71,8 @@ async def inventory():
             for name, row in sorted(state["profiles"].items())
         ][:128]
         result["packages"]["agent"]["configured"] = manager.state_path.is_file()
-        result["providerInstalled"] = bool(shutil.which(manager.config["executable"]))
+        executable = shutil.which(manager.config["executable"])
+        result["providerInstalled"] = bool(executable)
         # Retained conversation workers use local IPC; Undercurrent is a terminal
         # dependency and is deliberately not required for chat readiness.
         result["runtime"]["ready"] = True
@@ -82,6 +83,21 @@ async def inventory():
             result["reason"] = (
                 "Install the configured Codex executable and configure a profile on this device"
             )
+        if executable:
+            try:
+                from conversation_manager.provider_policy import inspect_cli
+            except ImportError:
+                pass  # Older Manager SDKs did not expose the adapter's version policy.
+            else:
+                compatibility = await asyncio.to_thread(
+                    inspect_cli, "codex", [executable], backend="native-codex"
+                )
+                result["codexCompatibility"] = {
+                    name: compatibility[name]
+                    for name in ("installedVersion", "recommendedVersion", "supportedRange", "compatible")
+                }
+                if not compatibility["compatible"]:
+                    result.update(managedCodex=False, reason=compatibility["reason"])
     except Exception:
         result["reason"] = diagnostic
     return result

@@ -52,6 +52,7 @@ export type DeviceManagers = {
   profiles: { profile: string; auth: string | null }[]
   runtime: { ready: boolean; kind?: string }
   managedCodex: boolean
+  codexCompatibility?: { installedVersion: string | null; recommendedVersion: string; supportedRange: string; compatible: boolean }
   resourceIntegrations?: Record<string, { manager: string; available: boolean; status: string; reason?: { message: string } | null }>
   reason: string | null
 }

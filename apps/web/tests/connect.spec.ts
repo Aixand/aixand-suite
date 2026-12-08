@@ -79,7 +79,7 @@ async function fixture(page: Page, conversation?: 'history' | 'send' | 'copy' | 
           packages: { agent: { installed: true, version: '0.1.0', configured: true } }, profiles: [{ profile: 'personal', auth: null }],
           runtime: { ready: conversation === 'test' || conversation === 'compare' },
           managedCodex: conversation === 'test' || conversation === 'compare',
-          reason: conversation === 'test' || conversation === 'compare' ? null : 'Managed remote sessions currently require a POSIX device' }; break
+          reason: conversation === 'test' || conversation === 'compare' ? null : 'Codex 0.174.0 is outside the supported range >=0.162.1,<0.167.0. Aixand recommends 0.166.0.' }; break
         case 'connect-forget': devices.length = 0; result = { removed: true }; break
         case 'connect-revoke': {
           if (loseRevocation) {
@@ -264,6 +264,7 @@ test('connect NetBird, download the companion, pair a device, and revoke it', as
   await page.getByRole('button', { name: 'Check managers on Windows PC', exact: true }).click()
   await expect(page.getByText('Agent Manager: Installed · 0.1.0 · configured', { exact: true })).toBeVisible()
   await expect(page.getByText('Managed Codex not ready', { exact: true })).toBeVisible()
+  await expect(page.getByText(/Codex 0\.174\.0 is outside the supported range.*Aixand recommends 0\.166\.0\./)).toBeVisible()
   await expect(page.getByText('Device profiles: personal', { exact: true })).toBeVisible()
   expect(state.operations.find((row) => row.op === 'connect-managers-inspect')?.args).toEqual({ deviceId })
   state.loseNextRevocation()

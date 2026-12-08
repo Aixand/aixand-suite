@@ -14,6 +14,13 @@ differ; release entries identify the affected components.
 - Separates update-feed revisions from compiled package sequences so renewing
   signed metadata does not reinstall unchanged applications.
 
+## 0.3.0-beta.3 (private candidate)
+
+- Checks the companion's configured Codex CLI against Conversation Manager's
+  supported range. Devices shows the result, and comparison setup identifies
+  unsupported versions before launching a test.
+- Adds a native Linux x86-64 Desktop installer.
+
 ## 0.3.0-beta.2 (private candidate)
 
 - Recognizes PowerShell command receipts in Connect project tests and comparisons.
