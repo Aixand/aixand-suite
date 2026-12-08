@@ -16,7 +16,7 @@ on:
         required: true
         type: string
       native-exports:
-        description: Inputs contain qualified native exports; Suite requires all nine role/target combinations
+        description: Use qualified native exports; Suite needs all nine installers and Desktop needs one Linux x86-64 Debian package
         type: boolean
         default: false
       publish:

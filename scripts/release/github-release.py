@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -125,41 +126,46 @@ def write_inventory(output, composition):
 
 def native_exports(directory, output, tag, revision):
     """Only exact native packages with the existing hosted qualification can ship."""
-    from hosted import export
-    release_selection(load_catalog(), ROOT, tag)
-    role = {'suite': 'desktop', 'server': 'server', 'client': 'client'}.get(tag.split('/')[0])
-    require(role, 'Native release tag must be suite, server or client')
+    from hosted import export, validate_release_scope
+    catalog = load_catalog()
+    release_selection(catalog, ROOT, tag)
+    component, version = tag.split('/v', 1)
     directory, output = Path(directory), Path(output)
-    require(not output.exists(), 'Native output must be fresh')
-    suite = tag.startswith('suite/')
-    roles = {'desktop', 'server', 'client'} if suite else {role}
-    records, targets = [], set()
+    require(not output.exists() and not output.is_symlink(), 'Native output must be fresh')
+    inputs = []
     for descriptor in sorted(directory.rglob('*-application.json')):
         data = json.loads(descriptor.read_text())
-        require(data['role'] in roles and data['version'] == tag.split('/v', 1)[1] and data['build'] == revision,
-                'Native export disagrees with release tag/source')
-        require((data['role'], data['target']) not in targets, 'Duplicate native role/target')
-        targets.add((data['role'], data['target']))
+        require(not descriptor.is_symlink() and data['version'] == version and data['build'] == revision,
+                'Native export disagrees with release tag or source')
+        filename = portable(data['package']['filename'])
+        require('/' not in filename, 'Native package filename must be a basename')
         proof = descriptor.with_name(descriptor.name.replace('-application.json', '-qualification.json'))
-        # Regenerate and compare the descriptor using the exact supplied package and proof.
-        import tempfile
-        with tempfile.TemporaryDirectory() as temporary:
-            verified = export(descriptor.parent / data['package']['filename'], Path(temporary) / 'export',
-                              role=data['role'], version=data['version'], target=data['target'], revision=revision,
-                              sequence=data['sequence'], qualification=proof)
+        inputs.append((data, descriptor, proof, descriptor.parent / filename))
+    records = [data for data, _, _, _ in inputs]
+    validate_release_scope(component, [(data['role'], data['target']) for data in records])
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='.native-release-', dir=output.parent) as temporary:
+        staging = Path(temporary) / 'assets'
+        staging.mkdir()
+        for index, (data, descriptor, proof, package) in enumerate(inputs):
+            qualified = Path(temporary) / f'qualified-{index}'
+            verified = export(package, qualified, role=data['role'], version=version, target=data['target'],
+                              revision=revision, sequence=data['sequence'], qualification=proof)
             require(verified == data, 'Native descriptor differs from its package')
-        if not output.exists():
-            output.mkdir(parents=True)
-        for file in (descriptor, proof, descriptor.parent / data['package']['filename']):
-            copy_asset(file, output)
-        records.append(data)
-    require(records, 'Supply hosted.py native exports after actual platform qualification')
-    if suite:
-        from installer_hub import write_installer_index, download_notes
-        index = write_installer_index(output, records, tag)
-        (output / 'RELEASE-NOTES.md').write_text(download_notes(index) + '\n')
-    add_delivery(directory, output, tag)
-    write_inventory(output, {'schema': 1, 'tag': tag, 'revision': revision, 'components': records, 'nativeQualified': True})
+            for file in (descriptor, proof, qualified / package.name):
+                copy_asset(file, staging)
+        if component == 'suite':
+            from installer_hub import write_installer_index, download_notes
+            index = write_installer_index(staging, records, tag)
+            (staging / 'RELEASE-NOTES.md').write_text(download_notes(index) + '\n')
+        elif component == 'desktop':
+            from desktop_downloads import write_downloads
+            write_downloads(staging, tag, records[0], source_version(ROOT, catalog['components']['connect']))
+        add_delivery(directory, staging, tag)
+        write_inventory(staging, {'schema': 1, 'tag': tag, 'revision': revision, 'components': records, 'nativeQualified': True})
+        require(not output.exists() and not output.is_symlink(), 'Native output must be fresh')
+        staging.rename(output)
 
 
 def main():
@@ -210,15 +216,20 @@ def main():
         sums = ''.join(f'{digest_file(p)}  {p.name}\n' for p in sorted(args.directory.iterdir()) if p.name != 'SHA256SUMS')
         require((args.directory / 'SHA256SUMS').read_text() == sums, 'Release checksums changed')
         # No --clobber and no edit operation: existing releases require inspection.
-        def presentation(option):
+        def presentation(option, *extra):
             return subprocess.check_output(['node', str(ROOT / 'scripts/release/label-assets.mjs'),
-                                            option, args.tag], text=True).strip()
+                                            option, args.tag, *extra], text=True).strip()
         notes = presentation('--notes')
+        title_scope = []
         if args.tag.startswith('suite/'):
             from installer_hub import installer_index, download_notes
             notes = download_notes(installer_index(composition['components'], args.tag)) + '\n\n' + notes
+        elif args.tag.startswith('desktop/') and composition['nativeQualified']:
+            from desktop_downloads import INDEX, download_notes
+            notes = download_notes(json.loads((args.directory / INDEX).read_text())) + '\n\n' + notes
+            title_scope = ['--linux-desktop']
         command = ['gh', 'release', 'create', args.tag, '--verify-tag', '--repo', os.environ['GITHUB_REPOSITORY'],
-                   '--title', presentation('--title'), '--notes', notes]
+                   '--title', presentation('--title', *title_scope), '--notes', notes]
         if not args.publish:
             command.append('--draft')
         if '-' in args.tag.split('/v')[1]:

@@ -13,9 +13,14 @@ test('release labels explain sidecars and preserve upload filenames', async () =
     await writeFile(join(root, name), 'exact bytes')
     await writeFile(join(root, 'delivery.json'), JSON.stringify({ objects: [{ asset: name, path }] }))
     await writeFile(join(root, 'TESTING.json'), '{}')
+    await writeFile(join(root, 'DESKTOP-DOWNLOADS.json'), '{}')
+    await writeFile(join(root, 'aixand-desktop-beta.deb'), 'qualified package')
+    await writeFile(join(root, 'aixand-connect-managed-windows-x86_64.zip'), 'companion')
     const args = uploadArguments(root)
     assert.ok(args.includes(`${join(root, name)}#aixand-client-0.1.0-alpha.3-windows-x64-setup.exe`))
     assert.match(args.find(arg => arg.startsWith(join(root, 'TESTING.json') + '#')), /Testing report/)
+    assert.ok(args.includes(`${join(root, 'aixand-desktop-beta.deb')}#Aixand Suite Desktop — Linux x86-64 (.deb)`))
+    assert.ok(args.includes(`${join(root, 'aixand-connect-managed-windows-x86_64.zip')}#Aixand Connect companion — Windows x86-64 (.zip)`))
     assert.match(assetLabel('composition.json'), /Release inventory/)
     assert.match(assetLabel('delivery.json'), /Update delivery map/)
     assert.equal(assetLabel('installer.exe'), 'installer.exe')
@@ -25,6 +30,8 @@ test('release labels explain sidecars and preserve upload filenames', async () =
 
 test('application names distinguish Client, Server, Suite and web-only assets', () => {
   assert.equal(releaseTitle('suite/v0.1.0-alpha.3'), 'Aixand Suite — All installers 0.1.0-alpha.3')
+  assert.equal(releaseTitle('desktop/v0.3.0-beta.4'), 'Aixand Suite 0.3.0-beta.4')
+  assert.equal(releaseTitle('desktop/v0.3.0-beta.4', true), 'Aixand Suite Desktop for Linux 0.3.0-beta.4')
   assert.equal(releaseTitle('client/v0.1.0-alpha.3'), 'Aixand Client 0.1.0-alpha.3')
   assert.equal(releaseTitle('server/v0.1.0-alpha.3'), 'Aixand Server 0.1.0-alpha.3')
   assert.match(releaseTitle('web/v0.1.0-alpha.3'), /Aixand Client.*Web assets.*not an installer/)

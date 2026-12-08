@@ -17,6 +17,7 @@ MANAGED = {
     'aixand-connect-managed-windows-x86_64.zip': ('Windows', 'AMD64'),
 }
 LIMIT = 64 * 1024
+MAX_ARCHIVE = 128 * 1024**2
 INSTALLERS = 'managed-installers.json'
 
 
@@ -57,7 +58,7 @@ def stage_managed(source, destination, version):
         installers = []
         for name, (system, arch) in MANAGED.items():
             path, target = source / name, staging / name
-            require(path.is_file() and not path.is_symlink() and 0 < path.stat().st_size <= 128 * 1024**2,
+            require(path.is_file() and not path.is_symlink() and 0 < path.stat().st_size <= MAX_ARCHIVE,
                     'Invalid managed Connect archive: ' + name)
             shutil.copyfile(path, target)
             require(digest_file(target) == checksums[name], 'Managed Connect checksum differs: ' + name)
