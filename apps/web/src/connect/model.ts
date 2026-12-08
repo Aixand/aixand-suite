@@ -5,7 +5,8 @@ export type Device = {
   id: string; peerId: string; name: string; ip: string; port: number; os: string
   receiveDir: string | null; paired: boolean; online: boolean
   status: 'ready' | 'offline' | 'unreachable' | 'pairing-required' | 'revocation-pending'; error?: string | null
-  capabilities?: { files: boolean; codex: boolean; projectSnapshots?: boolean; managerDiscovery?: boolean; managedChat?: boolean }
+  capabilities?: { files: boolean; codex: boolean; projectSnapshots?: boolean; managerDiscovery?: boolean; managedChat?: boolean; credentialProfiles?: boolean }
+  credentialCopy?: boolean
 }
 export type Peer = { id: string; name: string; ip: string; os: string; connected: boolean }
 export type ConnectStatus = {

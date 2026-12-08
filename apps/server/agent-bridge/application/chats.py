@@ -1249,11 +1249,14 @@ class SuiteChats:
             devices = self.connect_store()
             if devices is None:
                 raise ConversationError("unavailable", "Install the Aixand Connect component on the Suite Server") from None
-            from aixand_connect.service import DEVICE_OPERATIONS, TRANSFER_OPERATIONS
+            from aixand_connect.service import DEVICE_OPERATIONS, PROFILE_OPERATIONS, TRANSFER_OPERATIONS
             from aixand_connect.project_copies import PROJECT_COPY_OPERATIONS
 
             if op in ('connect-managers-inspect', 'connect-codex-inspect'):
                 return await self.remote_store().inspect(op, args)
+            if op in PROFILE_OPERATIONS:
+                from aixand_connect.credential_profiles import export_profile
+                return await devices.profile_operation(op, args, lambda profile: export_profile(self.adapter.clients["codex"].manager, profile))
             project_starts = {"connect-project-start", "connect-project-compare"}
             if op in TRANSFER_OPERATIONS | PROJECT_COPY_OPERATIONS | project_starts:
                 async with self.locks.setdefault(args["chatId"], asyncio.Lock()):

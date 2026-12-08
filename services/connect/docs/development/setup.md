@@ -109,3 +109,37 @@ Open **Settings → Devices** to check manager readiness and start a remote chat
 Select **Auto** to use the receiver's profile selection policy or choose one of
 its configured profiles. The receiver uses the chosen profile's local login. See
 [managed ownership and selection](../integrations/managers.md).
+
+## Manage project folders
+
+On the receiving device, run the installed `aixand-connect` launcher with
+`projects list`, `projects add DIRECTORY`, or `projects remove DIRECTORY`.
+Use `aixand-connect.cmd` on Windows. Quote paths containing spaces.
+
+Run `projects snapshot DIRECTORY` to select where new project copies land.
+Choose another copy destination before removing the current one if you are
+keeping other roots. Restart the companion with its usual launcher to load the
+updated list and retain the pairing.
+
+In a new Suite chat, type `@remote:` and select a paired device. Choose or enter
+an approved folder on that device and send your message. The chooser uses the
+Server's paired-device list. Suite contacts the companion when you send.
+
+## Manage Codex authorizations
+
+In **Settings → Devices**, expand a paired device and select **Manage Codex
+authorizations**. Choose **Authorize on this device** and run the displayed
+command there using the installed companion launcher. Finish the Codex login
+and select **Check sign-in** in Suite. Choose the resulting profile explicitly
+when starting a remote chat.
+
+**Copy Server credentials** sends the selected Server profile's file-based
+Codex sign-in to a dedicated profile on the device. Pair the updated companion
+to register its encryption key. Choose **Save on this device** or **One chat,
+up to one hour**. The one-chat authorization expires one hour after it is
+created. The companion closes its managed sessions and removes expired copies.
+
+Select **Remove authorization** and confirm to end access early or remove a
+saved authorization. Keep the device reachable until it confirms removal. The
+Server's sign-in stays available. Provider-side expiry or revocation still
+controls credentials that were copied outside Aixand.

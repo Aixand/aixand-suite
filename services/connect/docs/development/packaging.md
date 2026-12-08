@@ -20,6 +20,8 @@ python3 services/connect/build_companion.py build/connect/companion.pyz
 Build on the target OS and architecture. Supply the portable Python root
 and a reviewed wheelhouse for that target. The builder installs offline and
 records the Connect version, resolved dependencies, and wheel hashes in `runtime.json`.
+Include a compatible `cryptography` wheel and its dependencies to build the
+managed bundle with encrypted Codex credential transfer.
 
 ```sh
 python3 services/connect/build_managed_companion.py \

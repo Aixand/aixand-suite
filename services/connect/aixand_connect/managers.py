@@ -111,6 +111,19 @@ class Managers:
         with self.receiver.lock:
             return self.receiver.db.execute('SELECT interpreter FROM manager_bindings WHERE id=?', (identifier(key),)).fetchone()
 
+    def profile_operation(self, key, method, **fields):
+        self.inventory()
+        python = getattr(self, "selected", None)
+        if not python:
+            raise ConnectError("Update Agent Manager and Conversation Manager on the companion")
+        try:
+            return self.invoke(python, {"id": key, "method": method, "store": str(self.store), **fields})
+        except RpcError as error:
+            raise ConnectError(str(error)) from None
+        finally:
+            with self.lock:
+                self.cached = None
+
     def execute(self, key, method, args):
         identifier(key)
         if not self.receiver.codex:

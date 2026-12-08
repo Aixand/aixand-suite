@@ -13,6 +13,7 @@ import { BackgroundWork } from './BackgroundWork'
 import { SettingsHelp } from '../settings/SettingsHelp'
 import { workspaceFetch } from '../auth/transport'
 import { ManagedCompanionSetup } from './ManagedCompanionSetup'
+import { DeviceCredentials } from './DeviceCredentials'
 
 export function DevicesSettings({ agents, active = true }: { agents: AgentsModel; active?: boolean }) {
   const fieldVariant = useContentFieldVariant()
@@ -31,6 +32,7 @@ export function DevicesSettings({ agents, active = true }: { agents: AgentsModel
   const [notice, setNotice] = useState('')
   const [remove, setRemove] = useState<string | null>(null)
   const [remoteDevice, setRemoteDevice] = useState<string | null>(null)
+  const [credentialDevice, setCredentialDevice] = useState<string | null>(null)
   const [managers, setManagers] = useState<Record<string, DeviceManagers>>({})
   const [dialog, setDialog] = useState<'connection' | 'pairing' | null>(null)
   const menuTrigger = useRef<HTMLButtonElement>(null)
@@ -40,7 +42,7 @@ export function DevicesSettings({ agents, active = true }: { agents: AgentsModel
   const managedChat = settings?.managedChatAvailable === true
 
   useEffect(() => {
-    if (!active) setDialog(null)
+    if (!active) { setDialog(null); setCredentialDevice(null) }
   }, [active])
 
   useEffect(() => {
@@ -138,7 +140,9 @@ export function DevicesSettings({ agents, active = true }: { agents: AgentsModel
       </form>
     </div>
 
+  const credentialTarget = devices.find(device => device.id === credentialDevice)
   return <div className="connect-settings">
+    {active && credentialTarget && <DeviceCredentials agents={agents} device={credentialTarget} onClose={() => setCredentialDevice(null)} />}
     <RemoteChatDialog open={Boolean(remoteDevice)} initialDevice={remoteDevice ?? ''} agents={agents}
       onOpenChange={value => { if (!value) setRemoteDevice(null) }}
       create={args => agents.request<ChatSnapshot>('chat-create', args)}
@@ -185,6 +189,8 @@ export function DevicesSettings({ agents, active = true }: { agents: AgentsModel
               <div><dt>Address</dt><dd>{device.ip}:{device.port}</dd></div>
               {device.receiveDir && <div><dt>Receiving folder</dt><dd><code>{device.receiveDir}</code></dd></div>}
             </dl>
+            {device.capabilities?.credentialProfiles && <Button size="sm" variant="secondary" disabled={busy || !connected}
+              onPress={() => setCredentialDevice(device.id)}>Manage Codex authorizations</Button>}
             {remoteOperations && !device.capabilities?.codex && <div className="connect-row"><span className="settings-note">Remote chats unavailable</span><SettingsHelp label="Remote chats">Update the companion and start it with --project-root "PROJECTS_FOLDER". Codex must be installed and signed in on that device.</SettingsHelp></div>}
             {(remoteOperations || managedChat) && (device.capabilities?.managerDiscovery ? <Accordion items={[{ id: 'managers', title: 'Managers on this device', content: <div className="settings-detail-copy">
               <Button variant="secondary" size="sm" disabled={busy || !connected || device.status !== 'ready'} onPress={() => { void action(async () => {

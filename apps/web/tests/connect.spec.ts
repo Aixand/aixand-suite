@@ -7,9 +7,15 @@ const deviceId = 'b01a1d94-dafd-4c3d-9f93-a1e6eb4c7921'
 const transferId = 'c01a1d94-dafd-4c3d-9f93-a1e6eb4c7921'
 const archId = 'f01a1d94-dafd-4c3d-9f93-a1e6eb4c7921'
 
-async function fixture(page: Page, conversation?: 'history' | 'send' | 'copy' | 'test' | 'compare') {
+async function fixture(page: Page, conversation?: 'history' | 'send' | 'copy' | 'test' | 'compare', credentialSetup = false) {
   let settings: ConnectStatus = { configured: false, apiUrl: 'https://api.netbird.io/api' }
   const devices: Device[] = []
+  if (credentialSetup) {
+    settings = { ...settings, configured: true }
+    devices.push({ id: deviceId, peerId: 'peer', name: 'Windows PC', ip: '100.80.1.2', port: 47831,
+      os: 'Windows', receiveDir: null, paired: true, online: true, status: 'ready',
+      capabilities: { files: true, codex: true, credentialProfiles: true }, credentialCopy: true })
+  }
   if (conversation === 'send' || conversation === 'copy' || conversation === 'test' || conversation === 'compare') {
     devices.push({ id: deviceId, peerId: 'peer', name: 'Windows PC', ip: '100.80.1.2', port: 47831,
       os: 'Windows', receiveDir: 'C:\\Users\\Owner\\Downloads', paired: true, online: true, status: 'ready',
@@ -22,6 +28,8 @@ async function fixture(page: Page, conversation?: 'history' | 'send' | 'copy' | 
     }
   }
   let loseRevocation = false
+  let loseCredentialRemoval = credentialSetup
+  let grant: { id: string; label: string; profile: string; mode: string; lifetime: string; state: string; expiresAt: null } | undefined
   let accepted = conversation === 'history'
   let sendKey: string | undefined
   let copy: ProjectRun | undefined
@@ -66,6 +74,20 @@ async function fixture(page: Page, conversation?: 'history' | 'send' | 'copy' | 
         case 'chat-list': result = conversation ? [chat()] : []; break
         case 'chat-open': result = chat(); break
         case 'connect-devices': case 'connect-status': result = { ...settings, devices }; break
+        case 'connect-profile-list': result = { grants: grant && grant.state !== 'removed' ? [grant] : [] }; break
+        case 'connect-profile-create':
+          grant = { id: message.args.key, profile: `connect-${message.args.key}`, label: 'Device sign-in',
+            mode: message.args.mode, lifetime: message.args.lifetime, state: 'pending', expiresAt: null }
+          result = grant; break
+        case 'connect-profile-status': grant = { ...grant!, state: 'ready' }; result = grant; break
+        case 'connect-profile-remove':
+          grant = { ...grant!, state: 'removed' }
+          if (loseCredentialRemoval) {
+            loseCredentialRemoval = false
+            route.send(JSON.stringify({ type: 'error', id: message.id, code: 'connection_lost', message: 'The device stopped replying.' }))
+            return
+          }
+          result = grant; break
         case 'connect-configure': settings = { configured: true, apiUrl: message.args.apiUrl }; result = settings; break
         case 'connect-peers': result = { peers: [{ id: 'peer', name: 'Windows PC', ip: '100.80.1.2', os: 'Windows', connected: true },
           { id: 'offline', name: 'MacBook', ip: '100.80.1.3', os: 'Darwin', connected: false }] }; break
@@ -276,6 +298,28 @@ test('connect NetBird, download the companion, pair a device, and revoke it', as
   await expect(page.getByText('No devices paired yet.')).toBeVisible()
   await expect(page.getByText('Access revoked for Windows PC.')).toBeVisible()
   expect(state.operations.filter((row) => row.op === 'connect-revoke').map(row => row.args)).toEqual([{ deviceId }, { deviceId }])
+})
+
+test('set up Codex sign-in and remove its device authorization after a lost reply', async ({ page }) => {
+  const { operations } = await fixture(page, undefined, true)
+  await page.goto('/#/settings?section=devices')
+  await page.getByRole('button', { name: 'Device details for Windows PC' }).click()
+  await page.getByRole('button', { name: 'Manage Codex authorizations' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Codex authorizations on Windows PC' })
+  await dialog.getByRole('button', { name: 'Set up device sign-in' }).click()
+  await expect(dialog.getByText(/aixand-connect\.cmd --login-profile/)).toBeVisible()
+  await dialog.getByRole('button', { name: 'Check sign-in' }).click()
+  await expect(dialog.getByText('Codex sign-in confirmed.')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Remove authorization' }).click()
+  await dialog.getByRole('button', { name: 'Confirm removal' }).click()
+  await expect(dialog.getByRole('alert')).toContainText('Removal unconfirmed.')
+  await dialog.getByRole('button', { name: 'Confirm removal' }).click()
+  await expect(dialog.getByText('The companion confirmed credential removal.')).toBeVisible()
+  await expect(dialog.getByRole('region', { name: 'Device sign-in' })).toHaveCount(0)
+  const created = operations.find(row => row.op === 'connect-profile-create')
+  expect(created?.args).toMatchObject({ mode: 'device', lifetime: 'persistent', deviceId })
+  expect(operations.filter(row => row.op === 'connect-profile-remove').map(row => row.args))
+    .toEqual([{ deviceId, grantId: created?.args.key }, { deviceId, grantId: created?.args.key }])
 })
 
 test('send a saved project file and recover a lost acceptance with the same request', async ({ page }) => {

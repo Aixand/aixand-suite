@@ -13,6 +13,33 @@ from unittest.mock import patch
 
 @unittest.skipUnless(importlib.util.find_spec("aixand_filesystem"), "Managed installer dependencies are required")
 class InstallerTests(unittest.TestCase):
+    def test_manage_existing_project_folders_without_resetting_pairing(self):
+        import companion_install as installer
+
+        with tempfile.TemporaryDirectory() as scratch, redirect_stdout(io.StringIO()):
+            work = Path(scratch)
+            root, old, added = [work / name for name in ("installed", "original project", "second project")]
+            for path in (root, old, added):
+                path.mkdir()
+            pair = root / "pairing"
+            pair.write_text("retained")
+            config = root / installer.SETTINGS
+            config.write_text(json.dumps(dict(schema=1, projectRoots=[str(old.resolve())])))
+
+            def manage(*args):
+                installer.main(["--run", str(root), "projects", *args])
+
+            manage("add", str(added))
+            manage("add", str(added))
+            self.assertEqual(json.loads(config.read_text())["projectRoots"], [str(old.resolve()), str(added.resolve())])
+            self.assertEqual(json.loads(config.read_text())["snapshotRoot"], str(old.resolve()))
+            with self.assertRaises(SystemExit):
+                manage("remove", str(old))
+            manage("snapshot", str(added))
+            manage("remove", str(old))
+            self.assertEqual(json.loads(config.read_text())["projectRoots"], [str(added.resolve())])
+            self.assertEqual(pair.read_text(), "retained")
+
     def test_upgrade_retains_settings_and_an_earlier_interpreter(self):
         import companion_install as installer
 

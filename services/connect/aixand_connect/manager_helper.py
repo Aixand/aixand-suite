@@ -156,18 +156,25 @@ def remote_commands(result):
 
 def choose_profile(manager, policy):
     from agent_manager import Error
+    from .credential_profiles import grant_id, granted_environments
 
     try:
+        state = manager.state()
+        imported = granted_environments(state)
         if policy["mode"] == "auto":
-            selected = manager.select_profile()
-            target = selected["environment_id"]
-            profile = selected["profile"]
-            reason = selected.get("selection", {}).get(
-                "reason", "Agent Manager selection policy"
-            )
+            if imported:
+                from agent_manager.profiles.selection import choose
+                decision = choose(manager, environment_ids=set(state["environments"]) - imported)
+                target, profile, reason = decision.target.environment_id, str(decision.target), decision.reason
+            else:
+                selected = manager.select_profile()
+                target, profile = selected["environment_id"], selected["profile"]
+                reason = selected.get("selection", {}).get("reason", "Agent Manager selection policy")
         else:
             resolved = manager.resolve_profile(policy["profile"])
             target, profile = resolved.environment_id, str(resolved)
+            if target in imported and not grant_id(profile):
+                raise ValueError("Choose the original profile listed in the device's Codex authorizations")
             reason = "Explicit profile selection"
         # Persist this immutable environment; retries never resolve its alias again.
         environment = manager.resolve_agent_target(target)
@@ -535,6 +542,9 @@ def main():
             result = probe()
         elif body["method"] == "inventory":
             result = asyncio.run(inventory())
+        elif body["method"] in ("profile-create", "profile-status", "profile-remove"):
+            from .credential_profiles import manage_profile
+            result = asyncio.run(manage_profile(body))
         else:
             result = asyncio.run(operation(body))
         print(json.dumps({"result": result}))

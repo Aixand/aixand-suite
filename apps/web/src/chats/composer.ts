@@ -10,6 +10,7 @@ export type DraftConfiguration = {
   toolWorkerEnvironmentId?: string; toolWorkerPermissionMode?: string
   backendAccess: string; mcpServers?: string[]
   followupMode?: 'steer' | 'queue'
+  remote?: { deviceId: string; name: string; cwd: string }
   modelPreferences?: Record<string, Pick<DraftConfiguration, 'backendChoice' | 'modelChoice' | 'settings'>>
 }
 const defaultConfiguration = (): DraftConfiguration => ({ draftId: requestId(), profileId: '', backendChoice: '', modelChoice: { profileId: '', value: '' },
@@ -21,6 +22,7 @@ export type ChatAttempt = {
   frozenPrompt?: string
   draft?: ChatDraft
   firstCommand?: { name: string; arguments: string }
+  firstSendKey?: string
   preserveDraft?: boolean
   after?: { op: 'chat-send'; args: Record<string, unknown> }
 }

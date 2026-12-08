@@ -221,6 +221,77 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
             await task
         return self.service.get(row['id'])
 
+    async def test_chat_device_catalog_uses_saved_pairing_without_network_requests(self):
+        device = await self.pair()
+        self.service.remember_project_roots(device['id'], {'projectRoots': ['one', 'two']})
+        self.service.peers_fetch = lambda *_args: self.fail('Composer fetched NetBird peers')
+        with patch('aixand_connect.service.request', side_effect=AssertionError('Composer contacted companion')):
+            result = await self.service.execute('connect-chat-devices', {})
+            self.assertEqual(result, {'devices': [
+                {'id': device['id'], 'name': 'Windows PC', 'projectRoots': ['one', 'two']}
+            ]})
+            self.service.save_device({**self.service.device(device['id']), 'revocationPending': True})
+            self.assertEqual(await self.service.execute('connect-chat-devices', {}), {'devices': []})
+
+    async def test_copy_and_remove_codex_profile_through_the_paired_companion(self):
+        from aixand_connect import credential_crypto
+
+        if not credential_crypto.available():
+            self.skipTest("Credential encryption is unavailable")
+        device = await self.pair()
+        key, chat = str(uuid.uuid4()), str(uuid.uuid4())
+        source = b'{"tokens":{"access_token":"test-fixture-only"}}'
+        credentials = {}
+
+        def profile_operation(grant, method, **fields):
+            if method == 'profile-create':
+                credentials[grant] = credential_crypto.decode(fields['auth'], credential_crypto.MAX_CREDENTIAL)
+                return {'signedIn': True}
+            if method == 'profile-remove':
+                credentials.pop(grant, None)
+                return {'removed': True}
+            return {'signedIn': grant in credentials}
+
+        self.fixture.receiver.managers.profile_operation = profile_operation
+        args = {'deviceId': device['id'], 'key': key, 'mode': 'copy', 'lifetime': 'chat', 'sourceProfile': 'work'}
+        row = await self.service.profile_operation('connect-profile-create', args, lambda _: source)
+        self.assertEqual(row['state'], 'ready')
+        self.assertEqual(credentials[key], source)
+        self.assertNotIn('test-fixture-only', json.dumps(self.fixture.receiver.grants.rows()))
+        self.assertNotIn('test-fixture-only', '\n'.join(self.db.iterdump()))
+        selection = {'profileSelection': {'mode': 'specific', 'profile': row['profile']}}
+        with self.fixture.receiver.grants.session(chat, 'create', selection):
+            pass
+        with self.assertRaisesRegex(ConnectError, 'already belongs'):
+            with self.fixture.receiver.grants.session(str(uuid.uuid4()), 'create', selection):
+                pass
+        with self.assertRaisesRegex(ConnectError, 'Remove the device'):
+            await self.service.revoke(device['id'])
+        self.assertFalse(self.service.device(device['id']).get('revocationPending'))
+        remove = {'deviceId': device['id'], 'grantId': key}
+        for _ in range(2):
+            removed = await self.service.profile_operation('connect-profile-remove', remove, None)
+            self.assertEqual(removed['state'], 'removed')
+            self.assertNotIn(key, credentials)
+        with self.assertRaisesRegex(ConnectError, 'expired or was removed'):
+            with self.fixture.receiver.grants.session(chat, 'send', {}):
+                pass
+        self.assertTrue((await self.service.revoke(device['id']))['revoked'])
+
+    async def test_credential_encryption_rejects_wrong_device_and_operation(self):
+        from aixand_connect import credential_crypto as crypto
+
+        if not crypto.available():
+            self.skipTest("Credential encryption is unavailable")
+        receiver, alternate = crypto.generate(), crypto.generate()
+        associated = crypto.context(str(uuid.uuid4()), str(uuid.uuid4()), 'persistent')
+        envelope = crypto.seal(crypto.public_key(receiver), b'fixture', associated)
+        self.assertEqual(crypto.unseal(receiver, envelope, associated), b'fixture')
+        with self.assertRaises(ConnectError):
+            crypto.unseal(alternate, envelope, associated)
+        with self.assertRaises(ConnectError):
+            crypto.unseal(receiver, envelope, associated + b'changed')
+
     async def test_real_streaming_transfer_pairing_progress_and_idempotency(self):
         device = await self.pair()
         data = bytes(range(256)) * 65536

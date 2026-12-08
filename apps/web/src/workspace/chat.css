@@ -701,6 +701,22 @@
 .command-composer-context-summary .bbb-button { color: var(--bbb-color-text-secondary); font-size: var(--bbb-font-size-xs); }
 .command-composer-context-summary .command-context-button.bbb-button { max-width: 100%; }
 .command-composer-context-summary .bbb-icon { width: 0.875rem; height: 0.875rem; }
+.command-remote-draft, .command-remote-draft label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--bbb-space-2);
+  min-inline-size: 0;
+}
+.command-remote-draft input {
+  max-inline-size: 100%;
+  padding: var(--bbb-space-1) var(--bbb-space-2);
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 1px solid var(--bbb-color-border, currentColor);
+  border-radius: 0.375rem;
+}
 .command-references-popover { width: min(28rem, calc(100vw - var(--bbb-space-6))); max-height: min(28rem, 60dvh); overflow-y: auto; }
 .command-references-dialog { display: grid; gap: var(--bbb-space-3); padding: var(--bbb-space-3); outline: none; }
 .command-references-dialog h2 { margin: 0; font-size: var(--bbb-font-size-md); }

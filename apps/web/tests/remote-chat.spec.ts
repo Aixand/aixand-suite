@@ -4,10 +4,13 @@ import { agentsRequestSchema } from '../../server/src/agents/protocol'
 
 const deviceId = 'b01a1d94-dafd-4c3d-9f93-a1e6eb4c7921'
 const approvalId = 'b02a1d94-dafd-4c3d-9f93-a1e6eb4c7921'
-async function fixture(page: Page, failFirst = false, managerOptions?: { ready: boolean; nativeLogin: boolean; managedOnly?: boolean }, localUnavailable = false) {
+async function fixture(page: Page, failFirst = false, managerOptions?: { ready: boolean; nativeLogin: boolean; managedOnly?: boolean }, localUnavailable = false,
+  composerFailures?: { create?: boolean; send?: boolean; directory?: boolean }) {
   const operations: { op: string; args: Record<string, unknown> }[] = []
   let chat: Record<string, unknown> | null = null
   let failures = failFirst ? 1 : 0
+  let lostCreate = composerFailures?.create
+  let lostSend = composerFailures?.send
   let event: (value: object) => void = () => {}
   await page.routeWebSocket('**/api/carrier/ws', (route) => { route.send(JSON.stringify({ type: 'ready' })); route.onMessage(() => {}) })
   await page.routeWebSocket('**/api/agents/ws', (route) => {
@@ -28,6 +31,8 @@ async function fixture(page: Page, failFirst = false, managerOptions?: { ready: 
         case 'spawn-settings-get': result = { defaultMode: 'read-only', revision: 0 }; break
         case 'chat-list': result = chat ? [chat] : []; break
         case 'chat-open': result = chat; break
+        case 'connect-chat-devices': result = { devices: [{ id: deviceId, name: 'MacBook', projectRoots: ['/Users/owner/dev/project'] }] }; break
+        case 'chat-create-status': result = { requestId: message.args.key, state: 'created', chat }; break
         case 'connect-devices': result = { configured: true, apiUrl: 'https://api.netbird.io/api',
           ...(managerOptions?.managedOnly ? { remoteOperationsAvailable: false, managedChatAvailable: true } : {}), devices: [
           { id: deviceId, peerId: 'mac', name: 'MacBook', ip: '100.105.89.222', port: 47831, os: 'Darwin', receiveDir: '/Users/owner/Downloads',
@@ -42,8 +47,13 @@ async function fixture(page: Page, failFirst = false, managerOptions?: { ready: 
             reason: managerOptions?.ready ? null : 'Start Undercurrent on this device' }
           break
         }
-        case 'connect-codex-inspect': result = { installed: true, authenticated: managerOptions?.nativeLogin ?? true, version: 'codex-cli fixture', roots: ['/Users/owner/dev'],
-          ...(message.args.cwd ? { cwd: '/Users/owner/dev/project', name: 'project', codex: { installed: true, authenticated: true } } : {}) }; break
+        case 'connect-codex-inspect':
+          if (composerFailures?.directory) {
+            route.send(JSON.stringify({ type: 'error', id: message.id, code: 'device', message: 'Choose a directory inside the configured project roots' }))
+            return
+          }
+          result = { installed: true, authenticated: managerOptions?.nativeLogin ?? true, version: 'codex-cli fixture', roots: ['/Users/owner/dev'],
+            ...(message.args.cwd ? { cwd: '/Users/owner/dev/project', name: 'project', codex: { installed: true, authenticated: true } } : {}) }; break
         case 'chat-create': {
           expect(agentsRequestSchema.safeParse(message).success).toBe(true)
           chat = { id: message.args.key, deviceId, device: 'MacBook', profile: 'remote', provider: 'codex', auth: null,
@@ -51,9 +61,21 @@ async function fixture(page: Page, failFirst = false, managerOptions?: { ready: 
             model: 'remote-model', cwd: message.args.cwd, project: 'project', projectId: null, mode: 'work', title: 'New conversation',
             accessMode: 'workspace-write', status: 'ready', createdAt: 1, updatedAt: 2, revision: 1, requests: [], items: [] }
           if (failures-- > 0) { route.send(JSON.stringify({ type: 'error', id: message.id, code: 'manager', message: 'Remote creation is unconfirmed' })); return }
+          if (lostCreate) {
+            lostCreate = false
+            route.send(JSON.stringify({ type: 'error', id: message.id, code: 'connection_lost', uncertain: true, message: 'Chat creation reply lost' }))
+            return
+          }
           result = chat; break
         }
-        case 'chat-send': chat = { ...chat, status: 'running', turnId: 'remote-turn', revision: 2 }; result = chat; break
+        case 'chat-send':
+          chat = { ...chat, status: 'running', turnId: 'remote-turn', revision: 2 }
+          if (lostSend) {
+            lostSend = false
+            route.send(JSON.stringify({ type: 'error', id: message.id, code: 'connection_lost', uncertain: true, message: 'First message reply lost' }))
+            return
+          }
+          result = chat; break
         case 'chat-answer': {
           // Exercise the real gateway contract: a permissive socket mock hid this regression.
           expect(agentsRequestSchema.safeParse(message).success).toBe(true)
@@ -97,6 +119,50 @@ async function chooseMac(page: Page, nativeLogin = true, managedOnly = false) {
   }
   return dialog
 }
+
+async function chooseComposerDevice(page: Page) {
+  await page.goto('/#/chat')
+  const instructions = page.getByRole('textbox', { name: 'Instructions', exact: true })
+  await instructions.fill('@remote:')
+  await page.getByRole('option', { name: /MacBook/ }).click()
+  await expect(page.getByLabel('Project directory on device')).toHaveValue('/Users/owner/dev/project')
+  await expect(instructions).toHaveValue('')
+  await instructions.fill('Review the project settings')
+  return instructions
+}
+
+test('the remote mention uses saved devices and recovers the original create and first send', async ({ page }) => {
+  const { operations } = await fixture(page, false, { ready: true, nativeLogin: true, managedOnly: true }, true,
+    { create: true, send: true })
+  await chooseComposerDevice(page)
+  const browsing = operations.filter(row => row.op.startsWith('connect-')).map(row => row.op)
+  expect(browsing).toContain('connect-chat-devices')
+  expect(new Set(browsing)).toEqual(new Set(['connect-chat-devices']))
+  await page.getByRole('button', { name: 'Send message', exact: true }).click()
+  await page.getByRole('button', { name: 'Retry request', exact: true }).click()
+  await expect(page.getByRole('group', { name: 'Remote execution location' })).toContainText('MacBook')
+  await expect(page.getByText('First message reply lost')).toBeVisible()
+  await page.getByRole('button', { name: 'Retry request', exact: true }).click()
+  await expect.poll(() => operations.filter(row => row.op === 'chat-send').length).toBe(2)
+  const creates = operations.filter(row => row.op === 'chat-create')
+  const sends = operations.filter(row => row.op === 'chat-send')
+  expect(creates).toHaveLength(1)
+  expect(creates[0].args).toMatchObject({ deviceId, cwd: '/Users/owner/dev/project', profileSelection: { mode: 'auto' } })
+  expect(operations.find(row => row.op === 'chat-create-status')?.args.key).toBe(creates[0].args.key)
+  expect(sends[1].args).toEqual(sends[0].args)
+  expect(sends[0].args.text).toBe('Review the project settings')
+})
+
+test('a rejected remote directory leaves the composer draft editable', async ({ page }) => {
+  const { operations } = await fixture(page, false, undefined, false, { directory: true })
+  const instructions = await chooseComposerDevice(page)
+  await page.getByLabel('Project directory on device').fill('/outside/project')
+  await page.getByRole('button', { name: 'Send message', exact: true }).click()
+  await expect(page.getByText('Choose a directory inside the configured project roots')).toBeVisible()
+  await expect(instructions).toBeEditable()
+  await expect(instructions).toHaveValue('Review the project settings')
+  expect(operations.some(row => row.op === 'chat-create')).toBe(false)
+})
 
 test('start a remote chat, stream output, stop it, and reopen the same location', async ({ page }) => {
   const state = await fixture(page)

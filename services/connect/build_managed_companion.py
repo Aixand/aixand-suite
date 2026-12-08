@@ -99,7 +99,7 @@ def build(python_root, wheelhouse, output):
         if not packages.is_relative_to(private_python):
             raise ValueError('Portable Python resolved packages outside the staged runtime')
         subprocess.run(['uv', '--no-config', 'pip', 'install', '--offline', '--no-index', '--only-binary', ':all:',
-                        '--python', python, '--target', packages, '--find-links', wheelhouse, *required], check=True)
+                        '--python', python, '--target', packages, '--find-links', wheelhouse, 'cryptography>=45,<51', *required], check=True)
         subprocess.run(['uv', '--no-config', 'pip', 'check', '--python', python], check=True)
         inventory = json.loads(subprocess.check_output([python, '-I', '-B', '-c', PACKAGE_INVENTORY], text=True))
         for metadata in packages.glob('*.dist-info/direct_url.json'):

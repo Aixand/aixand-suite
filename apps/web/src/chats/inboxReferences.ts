@@ -50,7 +50,7 @@ export function activeMention(text: string, caret: number, namespaces: string[] 
   const token = match[1]
   if (token.slice(1).includes('@')) return null
   const explicit = /^@([^/:]+)([/:])/.exec(token.toLowerCase())
-  if (explicit && ['inbox', 'file', 'project', 'profile', 'agent', 'model', 'prompt', 'skill', 'chat', 'workflow', 'effort', 'reasoning', 'thinking', 'speed', 'fast', 'mode'].includes(explicit[1]) && !namespaces.includes(explicit[1])) return null
+  if (explicit && ['inbox', 'file', 'project', 'remote', 'profile', 'agent', 'model', 'prompt', 'skill', 'chat', 'workflow', 'effort', 'reasoning', 'thinking', 'speed', 'fast', 'mode'].includes(explicit[1]) && !namespaces.includes(explicit[1])) return null
   if (explicit && namespaces.includes(explicit[1]) && explicit[1] !== 'chat' && explicit[2] !== (['inbox', 'workflow'].includes(explicit[1]) ? '/' : ':')) return null
   const start = caret - token.length
   const tail = /^[^\s]*/.exec(text.slice(caret))![0]

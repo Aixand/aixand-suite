@@ -36,6 +36,7 @@ class ManagedConversationTests(unittest.IsolatedAsyncioTestCase):
         self.manager = SimpleNamespace(
             root=self.root / "agents" / "codex",
             configuration_source=self.root / "providers.toml",
+            state=lambda: {"environments": {}},
             resolve_profile=lambda name: Target(name),
             resolve_agent_target=lambda identifier: dict(
                 registry=str(self.root / "registry"), environment_id=identifier
@@ -113,6 +114,16 @@ class ManagedConversationTests(unittest.IsolatedAsyncioTestCase):
 
     def op(self):
         return "suite-send:" + str(uuid.uuid4())
+
+    async def test_remove_authorization_stops_only_the_owned_worker(self):
+        from aixand_connect.credential_profiles import close_grant_chats
+
+        await self.create()
+        launcher, ref = self.launches[0]
+        await close_grant_chats(self.root / "sessions", "other-env", str(uuid.uuid4()))
+        self.assertEqual((await launcher.inspect(ref["runtime_ref"]))["state"], "running")
+        await close_grant_chats(self.root / "sessions", "original-env", str(uuid.uuid4()))
+        self.assertIn((await launcher.inspect(ref["runtime_ref"]))["state"], ("stopped", "exited", "failed"))
 
     async def test_create_send_reconnect_and_exactly_one_worker(self):
         original = await self.create()

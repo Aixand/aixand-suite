@@ -8,6 +8,7 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -112,8 +113,12 @@ def selected_settings(args, root):
     codex = args.codex or previous.get("codex")
     if codex:
         codex = str(Path(codex).expanduser().absolute())
-    return dict(schema=1, bind=address(ip), port=port, receiveDir=str(Path(receives).expanduser().absolute()),
-                projectRoots=[str(path) for path in roots], stateDir=str(state), codex=codex)
+    settings = dict(schema=1, bind=address(ip), port=port, receiveDir=str(Path(receives).expanduser().absolute()),
+                    projectRoots=[str(path) for path in roots], stateDir=str(state), codex=codex)
+    if "snapshotRoot" in previous:
+        snapshot = previous["snapshotRoot"]
+        settings["snapshotRoot"] = snapshot if snapshot in settings["projectRoots"] else next(iter(settings["projectRoots"]), None)
+    return settings
 
 
 def bundle_identity(bundle):
@@ -178,14 +183,89 @@ def launch(root, *, pair=False):
     if not settings:
         raise ConnectError("Run the companion installer first")
     args = ["--bind", settings["bind"], "--port", str(settings["port"]), "--state-dir", settings["stateDir"],
-            "--receive-dir", settings["receiveDir"], "--manager-python", str(BUNDLE / PYTHON)]
+            "--receive-dir", settings["receiveDir"], "--manager-python", str(BUNDLE / PYTHON), "--profile-management"]
     for path in settings["projectRoots"]:
         args.extend(["--project-root", path])
+    if settings.get("snapshotRoot"):
+        args.extend(["--snapshot-root", settings["snapshotRoot"]])
     if settings["codex"]:
         args.extend(["--codex", settings["codex"]])
     if pair:
         args.append("--pair")
     companion.main(args)
+
+
+def manage_projects(root, action, value):
+    lock = root / ".install.lock"
+    if not root.is_dir() or is_link(root) or is_link(lock):
+        raise ConnectError("Use the installed companion launcher to manage project folders")
+    with lock.open("a+b") as stream:
+        secure_file(stream)
+        lock_file(stream, blocking=True)
+        settings = settings_at(root)
+        if not settings:
+            raise ConnectError("Run the companion installer first")
+        roots = [str(Path(path).resolve()) for path in settings["projectRoots"]]
+        snapshot = str(Path(settings.get("snapshotRoot") or roots[0]).resolve()) if roots else None
+        if action == "list":
+            for directory in roots:
+                print(directory + (" (project copy destination)" if directory == snapshot else ""))
+            if not roots:
+                print("No project folders configured.")
+            return
+        path = Path(value).expanduser().resolve()
+        directory = str(path)
+        if action == "add":
+            if not path.is_dir() or len(directory) > 4096:
+                raise ConnectError("Choose an existing project folder")
+            if directory not in roots:
+                if len(roots) >= 32:
+                    raise ConnectError("Choose up to 32 project folders")
+                roots.append(directory)
+            snapshot = snapshot or directory
+        elif action == "snapshot":
+            if directory not in roots:
+                raise ConnectError("Choose an approved project folder for copies")
+            snapshot = directory
+        else:
+            if directory not in roots:
+                raise ConnectError("That folder is not configured")
+            if directory == snapshot and len(roots) > 1:
+                raise ConnectError("Set another project copy destination with projects snapshot before removing this folder")
+            roots.remove(directory)
+            if not roots:
+                snapshot = None
+        settings.update(projectRoots=roots, snapshotRoot=snapshot)
+        atomic_write(root / SETTINGS, json.dumps(settings, indent=2) + "\n")
+    print("Project folders saved. Restart the companion to apply the changes.")
+
+
+def login_profile(root, key):
+    from contextlib import closing
+    from agent_manager import Error
+    from aixand_connect.credential_profiles import granted_manager, owned_home
+    from aixand_connect.protocol import identifier
+
+    settings = settings_at(root)
+    if not settings:
+        raise ConnectError("Run the companion installer first")
+    database = Path(settings["stateDir"]) / "receiver.sqlite3"
+    try:
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
+            row = db.execute("SELECT record FROM credential_grants WHERE id=?", (identifier(key),)).fetchone()
+    except sqlite3.Error:
+        raise ConnectError("Start the companion and set up a device sign-in in Suite") from None
+    grant = json.loads(row[0]) if row else {}
+    if grant.get("mode") != "device" or grant.get("state") != "pending":
+        raise ConnectError("Choose a pending device sign-in from Suite")
+    try:
+        manager = granted_manager(database.parent / "managed-chats", key)
+        target, _ = owned_home(manager, key) if manager else (None, None)
+        if target is None:
+            raise ConnectError("This profile authorization is unavailable")
+        return manager.login(target, ["--device-auth"])
+    except Error:
+        raise ConnectError("Check Codex on this device or finish any work using this profile before signing in") from None
 
 
 def main(argv=None):
@@ -201,8 +281,22 @@ def main(argv=None):
     parser.add_argument("--start", action="store_true", help="Start the installed companion in this terminal")
     parser.add_argument("--pair", action="store_true", help="Create a new one-time pairing code when starting")
     parser.add_argument("--run", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--login-profile", metavar="ID", help="Complete a pending Codex device sign-in")
+    parser.add_argument("projects", nargs="?", choices=["projects"],
+                        help="Manage project folders on the installed companion")
+    parser.add_argument("action", nargs="?", choices=["list", "add", "remove", "snapshot"])
+    parser.add_argument("directory", nargs="?")
     args = parser.parse_args(argv)
     try:
+        if args.login_profile:
+            if args.run is None or args.pair or args.projects:
+                parser.error("Use the installed companion launcher with --login-profile ID")
+            raise SystemExit(login_profile(args.run, args.login_profile))
+        if args.projects:
+            if args.run is None or args.pair or not args.action or (args.action == "list") == bool(args.directory):
+                parser.error("Use the installed launcher with projects list or projects add|remove|snapshot DIRECTORY")
+            manage_projects(args.run, args.action, args.directory)
+            return
         if args.run is not None:
             launch(args.run, pair=args.pair)
             return

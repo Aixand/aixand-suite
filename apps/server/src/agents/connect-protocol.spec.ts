@@ -31,6 +31,17 @@ describe('Aixand Connect gateway contract', () => {
       expect(valid('chat-create', { ...args, ...extra })).toBe(false);
   });
 
+  it('authorizes and removes Codex grants through IDs and keeps credential bytes off the client API', () => {
+    const args = { deviceId: id, key: id, mode: 'copy', lifetime: 'chat', sourceProfile: 'work' };
+    expect(valid('connect-profile-create', args)).toBe(true);
+    expect(valid('connect-profile-create', { ...args, credential: 'fixture-secret' })).toBe(false);
+    expect(valid('connect-profile-create', { ...args, sourceProfile: undefined })).toBe(false);
+    expect(valid('connect-profile-create', { deviceId: id, key: id, mode: 'device', lifetime: 'chat' })).toBe(false);
+    expect(valid('connect-profile-create', { deviceId: id, key: id, mode: 'device', lifetime: 'persistent' })).toBe(true);
+    expect(valid('connect-profile-remove', { deviceId: id, grantId: id })).toBe(true);
+    expect(valid('connect-profile-remove', { deviceId: id, grantId: id, home: '/tmp' })).toBe(false);
+  });
+
   it('accepts local and companion approval IDs without rewriting their identity', () => {
     const args = { key: id, chatId: id, decision: 'accept' };
     for (const requestId of ['a'.repeat(32), '8576cb16-f148-4e3c-937a-51a947575fd0']) {

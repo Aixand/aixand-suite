@@ -15,9 +15,11 @@ from urllib.parse import quote, urlsplit
 import uuid
 
 from .protocol import CHUNK, MAX_FILE, PORT, ConnectError, ConnectHTTPError, address, filename, identifier, request, response_json
+from . import credential_crypto as crypto
 
 ACTIVE = {"preparing", "sending", "cancelling"}
-DEVICE_OPERATIONS = frozenset({"connect-status", "connect-configure", "connect-peers", "connect-devices",
+PROFILE_OPERATIONS = frozenset({"connect-profile-list", "connect-profile-create", "connect-profile-status", "connect-profile-remove"})
+DEVICE_OPERATIONS = frozenset({"connect-status", "connect-configure", "connect-peers", "connect-devices", "connect-chat-devices",
                                "connect-pair", "connect-revoke", "connect-forget"})
 TRANSFER_OPERATIONS = frozenset({"connect-transfers", "connect-send", "connect-check", "connect-cancel"})
 
@@ -117,6 +119,7 @@ class Connect:
         with db:
             db.execute("CREATE TABLE IF NOT EXISTS connect_settings (id INTEGER PRIMARY KEY, record TEXT NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS connect_devices (id TEXT PRIMARY KEY, record TEXT NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS connect_project_roots (id TEXT PRIMARY KEY, roots TEXT NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS connect_revocations (id TEXT PRIMARY KEY)")
             db.execute("CREATE TABLE IF NOT EXISTS connect_transfers (id TEXT PRIMARY KEY, chat TEXT NOT NULL, signature TEXT NOT NULL, record TEXT NOT NULL)")
             db.execute("CREATE INDEX IF NOT EXISTS connect_transfer_signature ON connect_transfers(signature)")
@@ -167,6 +170,21 @@ class Connect:
     def public_device(device):
         return {key: device.get(key) for key in ("id", "peerId", "name", "ip", "port", "os", "receiveDir", "instanceId", "paired")}
 
+    def chat_devices(self):
+        roots = dict(self.db.execute("SELECT id, roots FROM connect_project_roots"))
+        return [{"id": device["id"], "name": device["name"], "projectRoots": json.loads(roots.get(device["id"], "[]"))}
+                for device in self.devices() if device.get("paired") and not device.get("revocationPending")]
+
+    def remember_project_roots(self, key, info):
+        roots = info.get("projectRoots")
+        if roots is None:
+            roots = []
+        if isinstance(roots, list) and len(roots) <= 32 and all(
+                isinstance(path, str) and 0 < len(path) <= 4096 and "\x00" not in path for path in roots):
+            with self.db:
+                self.db.execute("INSERT INTO connect_project_roots VALUES (?, ?) ON CONFLICT(id) DO UPDATE "
+                                "SET roots=excluded.roots WHERE roots != excluded.roots", (key, json.dumps(roots)))
+
     def verify_info(self, device, info):
         if (not isinstance(info, dict) or info.get("protocol") != 1 or info.get("instanceId") != device.get("instanceId")
                 or info.get("receiveDir") != device.get("receiveDir") or type(info.get("maxBytes")) is not int
@@ -182,7 +200,11 @@ class Connect:
         paired = {**device, "instanceId": info["instanceId"], "receiveDir": info["receiveDir"],
                   "os": str(info.get("os", ""))[:128], "paired": True}
         self.verify_info(paired, info)
+        key = info.get("credentialKey")
+        if crypto.valid_key(key):
+            paired["credentialKey"] = key
         self.save_device(paired)
+        self.remember_project_roots(paired["id"], info)
         return self.public_device(paired)
 
     async def paired_host(self, device, *, max_age=0):
@@ -204,11 +226,16 @@ class Connect:
         self.verify_info(device, info)
         if self.device(key) != device:
             raise ConnectError("Device pairing changed while checking the companion")
+        self.remember_project_roots(key, info)
         capabilities = info.get('capabilities')
         if path.startswith('/v1/managers/sessions/') and (not isinstance(capabilities, dict) or capabilities.get('managedChat') is not True):
             raise ConnectError("Update the companion and configure a project root to use managed Chat")
         if capability and (not isinstance(capabilities, dict) or capabilities.get(capability) is not True):
+            if capability == "credentialProfiles":
+                raise ConnectError("Update the companion to manage Codex authorizations")
             raise ConnectError("Configure a project root on the companion before copying a project")
+        if capability == "credentialProfiles" and device.get("credentialKey") and info.get("credentialKey") != device["credentialKey"]:
+            raise ConnectError("This companion's credential identity changed")
         try:
             return await asyncio.to_thread(request, *endpoint, 'GET' if body is None else 'POST', path, body, timeout=timeout)
         except ConnectHTTPError:
@@ -217,6 +244,33 @@ class Connect:
             if mutation:
                 raise http.client.HTTPException("The companion could not confirm this request") from error
             raise
+
+    async def profile_operation(self, op, args, export):
+        async with self.device_lock:
+            device = self.device(args["deviceId"])
+            target = dict(instance_id=device.get("instanceId"), capability="credentialProfiles", timeout=50)
+            if op == "connect-profile-list":
+                return await self.remote_request(device["id"], "/v1/profiles", **target)
+            if op == "connect-profile-create":
+                key = identifier(args["key"])
+                mode, lifetime = args["mode"], args["lifetime"]
+                label = args.get("sourceProfile", "Device sign-in")
+                body = dict(mode=mode, lifetime=lifetime, label=label)
+                if mode == "copy":
+                    if not device.get("credentialKey"):
+                        raise ConnectError("Update and re-pair the companion before copying Server credentials")
+                    if not crypto.available():
+                        raise ConnectError("Install credential encryption support on the Suite Server")
+                    auth = await asyncio.to_thread(export, label)
+                    body["envelope"] = crypto.seal(device["credentialKey"], auth,
+                                                  crypto.context(device["instanceId"], key, lifetime))
+                action = "create"
+            else:
+                key = identifier(args["grantId"])
+                action = "remove" if op == "connect-profile-remove" else "status"
+                body = {}
+            return await self.remote_request(device["id"], f"/v1/profiles/{key}/{action}", body,
+                                             mutation=action != "status", **target)
 
     async def listing(self):
         inventory_error = None
@@ -243,10 +297,14 @@ class Connect:
                     try:
                         info = await asyncio.to_thread(request, device["ip"], device["port"], device["token"], "GET", "/v1/info")
                         self.verify_info(device, info)
+                        if device == next((row for row in self.devices() if row["id"] == device["id"]), None):
+                            self.remember_project_roots(device["id"], info)
                         capabilities = info.get("capabilities")
                         value.update(online=True, status="ready", capabilities={
-                            key: capabilities.get(key) is True for key in ("files", "codex", "projectSnapshots", "managerDiscovery", "managedChat")
+                            key: capabilities.get(key) is True for key in ("files", "codex", "projectSnapshots", "managerDiscovery", "managedChat", "credentialProfiles")
                         } if isinstance(capabilities, dict) else {"files": True, "codex": False})
+                        value["credentialCopy"] = bool(device.get("credentialKey") and crypto.available() and
+                                                       info.get("credentialKey") == device["credentialKey"])
                     except ConnectHTTPError as error:
                         if error.status == 401:
                             value.update(status="pairing-required", error="The companion no longer accepts this pairing")
@@ -310,7 +368,11 @@ class Connect:
             self.save_device({**previous, "pendingPair": device} if previous and previous.get("paired") else device)
             try:
                 info = await asyncio.to_thread(request, host, port, args["code"], "POST", "/v1/pair", {"token": device["token"]})
-            except (OSError, ValueError, http.client.HTTPException):
+            except (OSError, ValueError, http.client.HTTPException) as error:
+                if isinstance(error, ConnectHTTPError) and error.status == 423:
+                    if previous:
+                        self.save_device(previous)
+                    raise ConnectError(str(error)) from None
                 try:
                     # A lost pairing response must not force another credential exchange.
                     info = await asyncio.to_thread(request, host, port, device["token"], "GET", "/v1/info")
@@ -346,13 +408,15 @@ class Connect:
                         raise
                     receipt = await revoke_with(pending["token"])
             except ConnectHTTPError as error:
-                if error.status in (404, 409) and not device.get("revocationPending"):
+                if error.status in (404, 409, 423) and not device.get("revocationPending"):
                     # Explicit rejections did not revoke this pairing.
                     self.save_device(device)
                 if error.status == 404:
                     raise ConnectError("Update the companion on this device and retry revocation") from None
                 if error.status == 409:
                     raise ConnectError("The companion identity changed. Revocation could not be confirmed") from None
+                if error.status == 423:
+                    raise ConnectError(str(error)) from None
                 raise ConnectError("Revocation is unconfirmed. Check the pairing and retry") from None
             except (OSError, ValueError, http.client.HTTPException):
                 raise ConnectError("Revocation is unconfirmed. Check the companion and retry") from None
@@ -361,6 +425,7 @@ class Connect:
             with self.db:
                 self.db.execute("INSERT INTO connect_revocations VALUES (?)", (key,))
                 self.db.execute("DELETE FROM connect_devices WHERE id=?", (key,))
+                self.db.execute("DELETE FROM connect_project_roots WHERE id=?", (key,))
             return result
 
     async def forget(self, key):
@@ -385,6 +450,7 @@ class Connect:
                 raise ConnectError("The companion accepted this pairing. Use Revoke access to remove it")
             with self.db:
                 self.db.execute("DELETE FROM connect_devices WHERE id=?", (device["id"],))
+                self.db.execute("DELETE FROM connect_project_roots WHERE id=?", (device["id"],))
             return {"removed": True}
 
     def get(self, key, chat_id=None):
@@ -613,6 +679,8 @@ class Connect:
             return {"peers": await self.peers()}
         if op == "connect-devices":
             return await self.listing()
+        if op == "connect-chat-devices":
+            return {"devices": self.chat_devices()}
         if op == "connect-pair":
             return await self.pair(args)
         if op == "connect-revoke":

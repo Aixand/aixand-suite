@@ -60,7 +60,8 @@ class StateLock:
 
 
 class Receiver:
-    def __init__(self, state, directory, *, max_bytes=MAX_FILE, project_roots=None, codex_executable=None, manager_python=None):
+    def __init__(self, state, directory, *, max_bytes=MAX_FILE, project_roots=None, snapshot_root=None,
+                 codex_executable=None, manager_python=None, profile_management=True):
         self.root = private_directory(directory)
         self.staging = private_directory(self.root / ".aixand-connect")
         state = private_directory(state)
@@ -78,6 +79,7 @@ class Receiver:
         self.lock = threading.RLock()
         self.active = {}
         self.max_bytes = max_bytes
+        self.profile_management = profile_management
         path = state / "receiver.sqlite3"
         if path.is_symlink():
             raise ConnectError("Receiver database cannot be a link")
@@ -95,10 +97,14 @@ class Receiver:
         self.set_config("instance", self.instance)
         self.recover()
         self.codex = None
+        self.snapshot_root = None
         if project_roots:
             from .codex import CodexSessions
             try:
                 self.codex = CodexSessions(self, project_roots, codex_executable)
+                self.snapshot_root = Path(snapshot_root).expanduser().resolve(strict=True) if snapshot_root else self.codex.roots[0]
+                if self.snapshot_root not in self.codex.roots:
+                    raise ConnectError("Choose an approved project folder for copies")
             except BaseException:
                 self.db.close()
                 self.state_lock.close()
@@ -107,8 +113,11 @@ class Receiver:
         self.projects = ProjectWorkspaces(self) if self.codex else None
         from .managers import Managers
         self.managers = Managers(self, state, manager_python)
+        from .credential_grants import Grants
+        self.grants = Grants(self)
 
     def close(self):
+        self.grants.close()
         if self.codex:
             self.codex.close()
         self.db.close()
@@ -139,6 +148,8 @@ class Receiver:
             if (time.time() > float(self.config("pair_expiry") or 0)
                     or not hmac.compare_digest(digest(code), self.config("pair_hash") or "")):
                 raise ConnectError("Pairing code expired or was already used; run the companion with --pair again")
+            if self.grants.active():
+                raise ConnectHTTPError(423, "Remove the device's Codex authorizations before replacing its pairing")
             token_hash = digest(token)
             if hmac.compare_digest(token_hash, self.config("revoked_token_hash") or ""):
                 raise ConnectError("Use a new pairing credential")
@@ -156,6 +167,8 @@ class Receiver:
             if identifier(instance_id) != self.instance:
                 raise ConnectHTTPError(409, "The companion identity changed")
             if active:
+                if self.grants.active():
+                    raise ConnectHTTPError(423, "Remove the device's Codex authorizations before revoking access")
                 with self.db:
                     self.db.execute("INSERT OR REPLACE INTO config VALUES ('revoked_token_hash', ?)", (token_hash,))
                     self.db.execute("DELETE FROM config WHERE key IN ('token_hash', 'pair_hash', 'pair_expiry')")
@@ -168,8 +181,10 @@ class Receiver:
     def info(self):
         return {"protocol": 1, "instanceId": self.instance, "receiveDir": str(self.root),
                 "os": platform.system(), "maxBytes": self.max_bytes,
+                "projectRoots": [str(root) for root in self.codex.roots[:32]] if self.codex else [],
+                "credentialKey": self.grants.public_key() if self.profile_management else None,
                 "capabilities": {"files": True, "codex": bool(self.codex), "projectSnapshots": bool(self.projects),
-                                 "managerDiscovery": True, "managedChat": bool(self.codex)}}
+                                 "managerDiscovery": True, "managedChat": bool(self.codex), "credentialProfiles": self.profile_management}}
 
     def get(self, key):
         with self.lock:
@@ -346,6 +361,18 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(401, {"error": "Device authentication failed; pair this companion again"})
         if self.command == "GET" and self.path == "/v1/info":
             return self.reply(200, receiver.info())
+        if self.path.startswith("/v1/profiles") and not receiver.profile_management:
+            raise ConnectError("Use an installed managed companion for Codex authorizations")
+        if self.path == "/v1/profiles" and self.command == "GET":
+            return self.reply(200, receiver.grants.request(token, "list", None, None))
+        if self.path.startswith("/v1/profiles/") and self.command == "POST":
+            parts = self.path[len("/v1/profiles/"):].split("/")
+            if len(parts) != 2 or parts[1] not in ("create", "status", "remove"):
+                raise ConnectError("Unknown Codex profile operation")
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 1 <= size <= 100 * 1024:
+                raise ConnectError("Invalid profile request size")
+            return self.reply(200, receiver.grants.request(token, parts[1], identifier(parts[0]), json.loads(self.rfile.read(size))))
         if self.path == '/v1/managers' and self.command == 'GET':
             return self.reply(200, receiver.managers.inventory())
         if self.path.startswith('/v1/managers/sessions/') and self.command == 'POST':
@@ -357,8 +384,12 @@ class Handler(BaseHTTPRequestHandler):
                 raise ConnectError('Invalid manager request')
             from .codex import RpcError
             try:
-                return self.reply(200, {'result': receiver.managers.execute(
-                    identifier(self.path[len('/v1/managers/sessions/'):]), body['method'], body['args'])})
+                chat = identifier(self.path[len('/v1/managers/sessions/'):])
+                if not isinstance(body['args'], dict):
+                    raise ConnectError("Invalid manager request")
+                with receiver.grants.session(chat, body['method'], body['args']):
+                    result = receiver.managers.execute(chat, body['method'], body['args'])
+                return self.reply(200, {'result': result})
             except RpcError as error:
                 return self.reply(200, {'rpcError': str(error), 'uncertain': error.uncertain})
         if self.path.startswith("/v1/codex/"):
@@ -483,8 +514,10 @@ def main(argv=None):
     parser.add_argument("--pair", action="store_true", help="Display a one-time pairing code, valid for ten minutes; pairing replaces the previous Suite credential")
     parser.add_argument("--max-gib", type=int, default=20)
     parser.add_argument("--project-root", action="append", default=[], help="Enable remote Codex chats inside this existing directory; repeat for multiple roots")
+    parser.add_argument("--snapshot-root", help="Approved project folder used for project copies")
     parser.add_argument("--codex", help="Path to the Codex executable on this device")
     parser.add_argument("--manager-python", help="Python interpreter containing the optional Manager SDKs; detected from installed manager CLIs by default")
+    parser.add_argument("--profile-management", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if not 1 <= args.port <= 65535 or not 1 <= args.max_gib <= 1024:
         parser.error("Invalid port or size limit")
@@ -493,8 +526,10 @@ def main(argv=None):
     signal.signal(signal.SIGTERM, stop)
     try:
         receiver = Receiver(args.state_dir, args.receive_dir, max_bytes=args.max_gib * 1024**3,
-                            project_roots=args.project_root, codex_executable=args.codex, manager_python=args.manager_python)
+                            project_roots=args.project_root, snapshot_root=args.snapshot_root,
+                            codex_executable=args.codex, manager_python=args.manager_python, profile_management=args.profile_management)
         server = Server((address(args.bind), args.port), receiver)
+        receiver.grants.start_expiry()
         if args.pair or not receiver.config("token_hash"):
             print("Pairing code (enter only under Devices in Suite Settings): " + receiver.pairing_code(), flush=True)
         print(f"Aixand Connect listening on {args.bind}:{args.port}; receiving in {receiver.root}", flush=True)
