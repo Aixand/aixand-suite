@@ -1,6 +1,7 @@
 """Suite UI routes through real retained SDK workers, without Server Manager."""
 
 import asyncio
+from contextlib import closing
 import hashlib
 import importlib.util
 import json
@@ -1540,7 +1541,7 @@ class SuiteSdkChatRoutes(unittest.IsolatedAsyncioTestCase):
             rolled_back = await self.create()
             self.assertNotIn("conductor", self.chats.get(rolled_back["id"]))
             self.assertFalse((self.root / "another-state").exists())
-            with sqlite3.connect(state / "conversations.sqlite3") as journal:
+            with closing(sqlite3.connect(state / "conversations.sqlite3")) as journal:
                 self.assertEqual(journal.execute(
                     "SELECT operation_id, status FROM conversation_operations ORDER BY rowid",
                 ).fetchall(), [
@@ -1811,7 +1812,7 @@ class SuiteSdkChatRoutes(unittest.IsolatedAsyncioTestCase):
 
         # Wait on the background journal update without asking the API to reconcile.
         await drain_notification_routes()
-        with sqlite3.connect(journal / "conversations.sqlite3") as db:
+        with closing(sqlite3.connect(journal / "conversations.sqlite3")) as db:
             deliveries = db.execute(
                 "SELECT assignment_id, status, turn_id FROM conversation_operations WHERE kind = 'parent-notification'",
             ).fetchall()
@@ -1827,7 +1828,7 @@ class SuiteSdkChatRoutes(unittest.IsolatedAsyncioTestCase):
 
         fresh = await delegation("assign", operationId="live-auto", objective="Summarize again", notifyParent=True)
         await drain_notification_routes()
-        with sqlite3.connect(journal / "conversations.sqlite3") as db:
+        with closing(sqlite3.connect(journal / "conversations.sqlite3")) as db:
             status, turn_id = db.execute(
                 "SELECT status, turn_id FROM conversation_operations WHERE kind = 'parent-notification' AND assignment_id = ?",
                 (fresh["assignmentId"],),
