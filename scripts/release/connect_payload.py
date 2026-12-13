@@ -40,7 +40,7 @@ def bundle_inventory(path):
     return body
 
 
-def stage_managed(source, destination, version):
+def stage_managed(source, destination, version, *, require_installers=False):
     source, destination = Path(source), Path(destination)
     checksums = {}
     for line in (source / 'SHA256SUMS').read_text(encoding='ascii').splitlines():
@@ -68,15 +68,10 @@ def stage_managed(source, destination, version):
                     'Managed Connect archive version or target differs: ' + name)
             if body.get('installer') == 1:
                 installers.append(name)
+        if require_installers:
+            require(set(installers) == set(MANAGED),
+                    'Native release requires installable managed Connect downloads for all three targets')
         if installers:
             (staging / INSTALLERS).write_text(json.dumps(installers) + '\n')
         for payload in staging.iterdir():
             payload.replace(destination / payload.name)
-
-
-def stage_runtime(source, runtime, version):
-    destination = Path(runtime) / 'connect'
-    stage_managed(source, destination, version)
-    marker = destination / INSTALLERS
-    require(marker.is_file() and set(json.loads(marker.read_text())) == set(MANAGED),
-            'Native release requires installable managed Connect downloads for all three targets')

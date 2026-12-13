@@ -3,17 +3,21 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import sys
 
 from artifacts import canonical, digest_file
 from components import inventory, require
-from connect_payload import INSTALLERS, MANAGED
+from connect_payload import INSTALLERS, MANAGED, stage_managed
 
 
-def record(root, runtime, role, target):
+def record(root, runtime, role, target, *, managed_connect=None):
     root, runtime = Path(root), Path(runtime)
     versions = inventory(root)
+    if managed_connect:
+        stage_managed(managed_connect, runtime / 'connect', versions['connect']['version'],
+                      require_installers=True)
     scopes = {
         "server": [("server", "server"), ("python", "python"),
                    ("bin/aixand-terminal-bridge" + (".exe" if target.startswith("windows-") else ""), "bin/aixand-terminal-bridge" + (".exe" if target.startswith("windows-") else "")),
@@ -52,4 +56,6 @@ def record(root, runtime, role, target):
 
 
 if __name__ == "__main__":
-    print(json.dumps(record(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4]), indent=2))
+    result = record(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4],
+                    managed_connect=os.environ.get('AIXAND_MANAGED_CONNECT_BUNDLES'))
+    print(json.dumps(result, indent=2))
