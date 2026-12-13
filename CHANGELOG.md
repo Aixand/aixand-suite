@@ -14,6 +14,17 @@ differ; release entries identify the affected components.
 - Separates update-feed revisions from compiled package sequences so renewing
   signed metadata does not reinstall unchanged applications.
 
+## 0.3.0-beta.4
+
+- Includes managed Connect installers for Linux x86-64, Apple silicon macOS,
+  and Windows x86-64. The Devices setup screen offers these downloads from the
+  installed Suite or Server.
+- Adds device-aware routing for managed chats and encrypted Codex profile
+  authorization on paired devices. Pairing and per-profile approval are
+  required.
+- Carries forward the provider versions and packaging fixes from Suite
+  0.2.0-beta.1.
+
 ## 0.3.0-beta.3 (private candidate)
 
 - Checks the companion's configured Codex CLI against Conversation Manager's

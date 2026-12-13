@@ -115,6 +115,11 @@ def finish(args, runtime, suite, output, cache, manifest):
     if not (runtime/'scripts/release').exists():
         copy(suite/'scripts/release', runtime/'scripts/release')
     run(sys.executable, suite/'services/connect/build_companion.py', runtime/'connect/companion.pyz')
+    if managed_connect := os.environ.get('AIXAND_MANAGED_CONNECT_BUNDLES'):
+        sys.path.insert(0, str(suite / 'scripts/release'))
+        from components import inventory as release_inventory
+        from connect_payload import stage_runtime
+        stage_runtime(managed_connect, runtime, release_inventory(suite)['connect']['version'])
     run(sys.executable, suite/'scripts/release/baseline.py', suite, runtime, manifest['role'], 'windows-x86_64-msvc')
     component_versions = json.loads(run(sys.executable, suite/'scripts/release/components.py', 'list', capture=True))
     manifest['componentVersions'] = {name: value['version'] for name, value in component_versions.items()}

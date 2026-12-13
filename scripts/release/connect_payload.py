@@ -72,3 +72,11 @@ def stage_managed(source, destination, version):
             (staging / INSTALLERS).write_text(json.dumps(installers) + '\n')
         for payload in staging.iterdir():
             payload.replace(destination / payload.name)
+
+
+def stage_runtime(source, runtime, version):
+    destination = Path(runtime) / 'connect'
+    stage_managed(source, destination, version)
+    marker = destination / INSTALLERS
+    require(marker.is_file() and set(json.loads(marker.read_text())) == set(MANAGED),
+            'Native release requires installable managed Connect downloads for all three targets')

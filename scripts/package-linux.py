@@ -73,6 +73,15 @@ def update_environment(output, env):
     if env.get('AIXAND_CLIENT_UPDATE_CONFIG'):
         shutil.copy2(Path(env['AIXAND_CLIENT_UPDATE_CONFIG']).resolve(), output/'client-update-config.input.json')
         arguments += ['-e', 'AIXAND_CLIENT_UPDATE_CONFIG=/build/client-update-config.input.json']
+    if env.get('AIXAND_MANAGED_CONNECT_BUNDLES'):
+        source = Path(env['AIXAND_MANAGED_CONNECT_BUNDLES']).resolve()
+        target = output / 'connect-input'
+        target.mkdir(exist_ok=True)
+        sys.path.insert(0, str(ROOT / 'scripts/release'))
+        from connect_payload import MANAGED
+        for name in (*MANAGED, 'SHA256SUMS'):
+            shutil.copyfile(source / name, target / name)
+        arguments += ['-e', 'AIXAND_MANAGED_CONNECT_BUNDLES=/build/connect-input']
     return arguments
 
 
