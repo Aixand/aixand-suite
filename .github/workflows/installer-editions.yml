@@ -57,6 +57,7 @@ jobs:
           CLEAN_BUILD: ${{ inputs.clean-build }}
         run: |
           python -B scripts/check-release-versions.py
+          python -B -m unittest discover -s apps/desktop/src-tauri/windows -p test_maintenance_update.py
           if [ "$EVENT" = push ]; then python -B scripts/release/components.py release --tag "$TAG"; fi
           python -B - <<'PYTHON'
           import json, os, sys
