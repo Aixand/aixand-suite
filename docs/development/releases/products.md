@@ -95,11 +95,9 @@ qualified nine-product kit with
 `package-products.py --base-kit KIT --conductor PATH`.
 
 The Linux source build uses the published Agent Manager `0.1.3-beta.2` and
-Conversation Manager `0.1.3-beta.1` pins. The published Conversation Manager
-supports Chat transcripts. Durable follow-ups for delegated notifications and
-supervisors require the owner's `Conversation.enqueue_followup` API, which is
-still under development. Bundled Conductor qualification for macOS and Windows
-is pending.
+Conversation Manager `0.1.3-beta.2` pins. Conversation Manager supplies Chat
+transcripts and durable queued follow-ups for delegated notifications. Bundled
+Conductor qualification for macOS and Windows is pending.
 
 The dependency lock lists `conductor.version` and `conductor.assets` keyed by
 native target. Each
