@@ -58,7 +58,7 @@ def build(target, output):
     wheels = {key: python_lock[key] for key in MANAGERS} | extra['common'] | extra['targets'][target]
     windows = target.startswith('windows-')
     with tempfile.TemporaryDirectory(prefix='connect-build-') as directory:
-        work = Path(directory)
+        work = Path(directory).resolve()
         wheelhouse = work / 'wheels'
         for wheel in wheels.values():
             dependencies.download(wheel, wheelhouse / wheel['filename'])
