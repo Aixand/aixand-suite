@@ -16,7 +16,7 @@ def executable(root):
 
 def main():
     if sys.argv[1:] == ['--version']:
-        print('codex-cli fixture')
+        print('codex-cli 0.166.0')
         return
     if sys.argv[1:] == ['login', 'status']:
         return
@@ -66,7 +66,13 @@ def main():
                 approval = None
             continue
         result = {}
-        if method == 'thread/start':
+        if method == 'initialize':
+            result = {'userAgent': 'codex-cli/0.166.0', 'platformFamily': 'unix', 'platformOs': sys.platform}
+        elif method == 'account/read':
+            result = {'requiresOpenaiAuth': False}
+        elif method == 'model/list':
+            result = {'data': [{'id': 'fixture', 'model': 'fixture', 'displayName': 'Fixture', 'isDefault': True}]}
+        elif method == 'thread/start':
             thread = {'id': str(uuid.uuid4()), 'cwd': os.getcwd(), 'turns': [],
                       'developerInstructions': params.get('developerInstructions')}
             save()
@@ -85,6 +91,7 @@ def main():
         output({'id': message['id'], 'result': result})
         if method == 'turn/start':
             emit('turn/started', turn=turn)
+            emit('item/completed', turnId=turn['id'], item=turn['items'][0])
             text = params['input'][0]['text']
             if text.startswith('approval'):
                 approval = 42

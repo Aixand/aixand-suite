@@ -21,6 +21,7 @@ import { windows, binary, pythonPath, nodePath, pythonSite, toolStore, cliDirect
 const execute = promisify(execFile)
 export const runtimeRoot = dirname(fileURLToPath(import.meta.url))
 const serviceNames = ['aixand-local-carrier', 'aixand-local-runner', 'aixand-local-server']
+const managedConnectArtifacts = ['AIXAND_CONNECT_MANAGED_LINUX_X64', 'AIXAND_CONNECT_MANAGED_MACOS_ARM64', 'AIXAND_CONNECT_MANAGED_WINDOWS_X64']
 const usage = 'Usage: aixand-runtime start|status|stop|doctor|prepare-voice|uninstall-products|cleanup plan|apply|stop-processes|repair-permissions [JSON]|exec COMMAND [ARGS...]|setup info|discover|choose|products|check|install [JSON]'
 
 export function configuration(root = runtimeRoot, input = process.env) {
@@ -188,6 +189,7 @@ export function configuration(root = runtimeRoot, input = process.env) {
   if (components.paths.web) env.AIXAND_PRODUCTION_WEB_DIST = components.paths.web
   env.AIXAND_CONNECT_COMPANION = components.paths.connect
     ? join(components.paths.connect, 'companion.pyz') : join(root, 'connect/companion.pyz')
+  for (const key of managedConnectArtifacts) if (input[key]) env[key] = input[key]
   const componentIdentity = Object.fromEntries(Object.entries(components.components).map(([id, value]) => [id, value.release]))
   return { root, base, plan, serviceNames: plan ? serviceNames.map(name => name.replace('aixand-local-', 'aixand-' + plan.instanceId + '-')) : serviceNames, port, carrierPort, env, selection, tools,
     identity: Object.keys(componentIdentity).length ? createHash('sha256').update(JSON.stringify({ identity, components: componentIdentity })).digest('hex') : identity,
@@ -197,7 +199,7 @@ export function configuration(root = runtimeRoot, input = process.env) {
 
 export function deploymentArguments(config) {
   return ['AIXAND_PRODUCTION_ORIGINS', 'AIXAND_PRODUCTION_TRANSPORT', 'AIXAND_PRODUCTION_TRUST_PROXY',
-    'AIXAND_SKIP_PATH_REGISTRATION']
+    'AIXAND_SKIP_PATH_REGISTRATION', ...managedConnectArtifacts]
     .flatMap(key => ['--env', `${key}=${config.env[key] || ''}`])
 }
 
@@ -522,7 +524,7 @@ async function privateEnvironment(config) {
   const pinnedDeployment = Object.fromEntries(Object.entries(config.env).filter(([key]) => key.startsWith('AIXAND_PRODUCTION_')))
   // Credentials are read by the child after launch, never stored in uc recipes.
   return { ...config.env, ...(existsSync(path) ? parseEnv(await readFile(path, 'utf8')) : {}), ...pinnedDeployment,
-    ...Object.fromEntries(Object.entries(config.env).filter(([key]) => key.startsWith('AIXAND_PROVIDER_') || (config.plan && (key.endsWith('_MANAGER_HOME') || key === 'AGENT_MANAGER_CONFIG' || key.startsWith('XDG_'))) || ['HOME', 'PATH', 'TERMINAL_BRIDGE_PATH', 'WORKFLOW_BRIDGE_PATH', 'WORKFLOW_PYTHON_BIN', 'AIXAND_CONNECT_COMPANION', 'npm_config_prefix', 'AIXAND_SETUP_USER_ENV', 'AIXAND_SUITE_INSTANCE_ID', 'AGENT_MANAGER_LABELS', 'CONVERSATION_MANAGER_CONFIG', 'AGENT_MANAGER_HOMES_ROOT', 'AIXAND_MANAGER_ROOT', 'ORCHESTRATION_HOME', 'UNDERCURRENT_HOME', 'AIXAND_LOCAL_HOME', 'AIXAND_AUTH_DATABASE', 'CARRIER_DATABASE', 'CARRIER_URL', 'SUITE_WORKFLOW_SOCKET', 'AGENTS_PYTHON', 'CARRIER_PYTHON', 'VOX_PYTHON', 'UNDERCURRENT_PYTHON_BRIDGE', 'WORKFLOW_PYTHON_HOME', 'AIXAND_PRODUCT_RUNTIME', 'AIXAND_SHARED_PRODUCT_PREFIX', 'AIXAND_PACKAGED_RUNTIME', 'AIXAND_VOICE_ENABLED', 'DYLD_LIBRARY_PATH'].includes(key))) }
+    ...Object.fromEntries(Object.entries(config.env).filter(([key]) => key.startsWith('AIXAND_PROVIDER_') || (config.plan && (key.endsWith('_MANAGER_HOME') || key === 'AGENT_MANAGER_CONFIG' || key.startsWith('XDG_'))) || ['HOME', 'PATH', 'TERMINAL_BRIDGE_PATH', 'WORKFLOW_BRIDGE_PATH', 'WORKFLOW_PYTHON_BIN', 'AIXAND_CONNECT_COMPANION', ...managedConnectArtifacts, 'npm_config_prefix', 'AIXAND_SETUP_USER_ENV', 'AIXAND_SUITE_INSTANCE_ID', 'AGENT_MANAGER_LABELS', 'CONVERSATION_MANAGER_CONFIG', 'AGENT_MANAGER_HOMES_ROOT', 'AIXAND_MANAGER_ROOT', 'ORCHESTRATION_HOME', 'UNDERCURRENT_HOME', 'AIXAND_LOCAL_HOME', 'AIXAND_AUTH_DATABASE', 'CARRIER_DATABASE', 'CARRIER_URL', 'SUITE_WORKFLOW_SOCKET', 'AGENTS_PYTHON', 'CARRIER_PYTHON', 'VOX_PYTHON', 'UNDERCURRENT_PYTHON_BRIDGE', 'WORKFLOW_PYTHON_HOME', 'AIXAND_PRODUCT_RUNTIME', 'AIXAND_SHARED_PRODUCT_PREFIX', 'AIXAND_PACKAGED_RUNTIME', 'AIXAND_VOICE_ENABLED', 'DYLD_LIBRARY_PATH'].includes(key))) }
 }
 async function service(config, name) {
   const env = await privateEnvironment(config)

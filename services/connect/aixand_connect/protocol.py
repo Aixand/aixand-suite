@@ -15,6 +15,12 @@ class ConnectError(ValueError):
     code = "connect"
 
 
+class ConnectHTTPError(ConnectError):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
 def identifier(value):
     if not isinstance(value, str) or str(uuid.UUID(value)) != value:
         raise ConnectError("Invalid operation identity")
@@ -49,7 +55,7 @@ def response_json(response):
         raise ConnectError("Device returned an invalid response") from None
     if not 200 <= response.status < 300:
         message = result.get("error") if isinstance(result, dict) else None
-        raise ConnectError(str(message or f"Request failed ({response.status})")[:300])
+        raise ConnectHTTPError(response.status, str(message or f"Request failed ({response.status})")[:300])
     return result
 
 

@@ -42,7 +42,7 @@ class ProjectWorkspaces:
             if record and record['status'] == 'prepared':
                 receiver.codex.directory(record['cwd'])
                 return record
-            base = receiver.codex.roots[0] / 'aixand-snapshots'
+            base = receiver.snapshot_root / 'aixand-snapshots'
             if base.is_symlink() or getattr(base, 'is_junction', lambda: False)():
                 raise ConnectError('Remote snapshot folder cannot be a link')
             base.mkdir(exist_ok=True, mode=0o700)

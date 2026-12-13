@@ -31,7 +31,13 @@ function anchorItem(items: ChatItem[], card: ToolCard): ChatItem | undefined {
 export function toolCardEntries(items: ChatItem[], cards: ToolCard[]): ConversationEntry[] {
   const anchored = new Map<string, ToolCard[]>()
   const entries: ConversationEntry[] = []
+  const fromChatActions: ConversationEntry[] = []
   for (const card of cards) {
+    if ((card.kind === 'transfer' || card.kind === 'projectRun' && (card.value.purpose === 'copy' || card.value.command)) &&
+        !card.value.sourceTurnId && !card.value.sourceCallId) {
+      fromChatActions.push({ kind: 'card', card })
+      continue
+    }
     const item = anchorItem(items, card)
     if (item) anchored.set(item.id, [...(anchored.get(item.id) ?? []), card])
     // An unavailable/truncated origin belongs before the retained history.
@@ -47,5 +53,5 @@ export function toolCardEntries(items: ChatItem[], cards: ToolCard[]): Conversat
     }
     for (const card of anchored.get(item.id) ?? []) entries.push({ kind: 'card', card })
   }
-  return entries
+  return [...entries, ...fromChatActions]
 }

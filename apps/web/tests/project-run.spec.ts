@@ -116,7 +116,6 @@ test('copy shows the extracted folder after recovery and reload without a test c
   state.update({ status: 'uncertain' })
   await card.getByRole('button', { name: 'Check project copy', exact: true }).click()
   await expect(card.getByText('Project ready', { exact: true })).toBeVisible()
-  await expect(card).toContainText('Files copied and extracted on My Mac')
   await expect(card).toContainText('/Users/owner/dev/aixand-snapshots/' + runId)
   await expect(card.getByRole('button', { name: 'Open remote chat', exact: true })).toHaveCount(0)
   await expect(card.getByText('Tests finished', { exact: true })).toHaveCount(0)

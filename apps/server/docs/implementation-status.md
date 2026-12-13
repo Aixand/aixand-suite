@@ -9,7 +9,7 @@ live-provider qualification.
 | Core conversations | [SuiteChats](../agent-bridge/application/chats.py) uses execution/Conversation Manager APIs | Follow actual normalized conversation capabilities and receipts |
 | Scoped orchestration | [Tool adapter](../agent-bridge/application/tools.py) uses backend/broker APIs | Inspect captured context; do not infer legacy resource defaults |
 | Runner transport | [Jobs gateway](../src/workflows/jobs.gateway.ts), [workflow adapter](../agent-bridge/application/workflows.py) | Transport presence does not qualify every legacy native effect |
-| Connect | [Companion](../../../services/connect/aixand_connect/companion.py) exists; legacy Server remote-chat/project adapters are absent | Keep companion behavior separate from unqualified Suite orchestration claims |
+| Connect | Device lifecycle and managed Codex Chat route to the [companion](../../../services/connect/aixand_connect/companion.py) | Transfer and project-run adapters still need Server integration |
 | Legacy shared chat tools | [Retained JSON contract](../../../mcps/orchestration/src/orchestration_mcp/contracts/aixand_conversations.json); older service/stdio adapter absent | Legacy automatic returns and follow-up semantics require requalification |
 | Current conversation tool catalog | [Conversation Manager tools](../../../mcps/orchestration/src/orchestration_mcp/tool_groups/conversations.py) | Use advertised normalized operations rather than assuming legacy tool transport |
 | Supervision | [Bridge dispatch](../agent-bridge/main.py) rejects `command-*`; legacy automation source/test absent | Retained monitor contract is not an implemented runtime claim |

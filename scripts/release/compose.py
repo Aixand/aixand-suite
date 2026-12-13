@@ -11,6 +11,7 @@ from pathlib import Path
 
 from assemble import host_target, inspect, native_assemble
 from components import normalize_version, relative, require
+from connect_payload import INSTALLERS, MANAGED
 from stage import copy
 
 from artifacts import digest_file, verify
@@ -41,12 +42,13 @@ def compose(runtime, lock, output):
             binaries = {'bin/aixand-terminal-bridge', 'bin/aixand-workflow-bridge'}
             if lock['target'].startswith('windows-'):
                 binaries = {p + '.exe' for p in binaries}
-            require(all(p.startswith(('server/', 'python/')) or p in binaries for p in files)
+            require(all(p.startswith(('server/', 'python/')) or p in binaries or p == 'python-requirements.lock' for p in files)
                     and binaries <= files and 'server/dist/production-main.js' in files, 'Incomplete or unexpected Server payload')
         elif name == 'vox':
             require(files and all(p.startswith('python/') for p in files), 'Unexpected Vox payload')
         elif name == 'connect':
-            require(files == {'companion.pyz'}, 'Unexpected Connect payload')
+            require(files in ({'companion.pyz'}, {'companion.pyz', *MANAGED},
+                              {'companion.pyz', *MANAGED, INSTALLERS}), 'Unexpected Connect payload')
         else:
             require({'index.html', 'recovery.html'} <= files, 'Incomplete Web payload')
         manifests[name] = manifest
@@ -64,10 +66,17 @@ def compose(runtime, lock, output):
         verify(item['file'], component=name, target=lock['target'], expected=item['sha256'], extract=extracted)
         if name == 'server':
             mappings = [('server', 'server'), ('python', 'python')] + [(p, p) for p in sorted(manifests[name]['files']) if p.startswith('bin/')]
+            if 'python-requirements.lock' in manifests[name]['files']:
+                mappings.append(('python-requirements.lock', 'python-requirements.lock'))
         elif name == 'vox':
             mappings = [('python', 'voice/python')]
         elif name == 'connect':
-            mappings = [('companion.pyz', 'connect/companion.pyz')]
+            require(not (staged / 'connect').is_symlink(), 'Composition destination has a redirected parent')
+            mappings = [(path, 'connect/' + path) for path in ('companion.pyz', *MANAGED, INSTALLERS)
+                        if (extracted / path).is_file()]
+            for path in (*MANAGED, INSTALLERS):
+                # A base-only replacement must not advertise the older managed builds.
+                (staged / 'connect' / path).unlink(missing_ok=True)
         else:
             mappings = [('.', 'web')]
         for source, destination in mappings:

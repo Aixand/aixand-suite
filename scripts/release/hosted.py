@@ -14,6 +14,21 @@ from artifacts import digest_file
 
 PROJECTS = {"desktop": "suite", "server": "suite-server", "client": "suite-client"}
 TARGETS = {"linux-x86_64-gnu", "macos-arm64", "windows-x86_64-msvc"}
+LINUX_DESKTOP = ("desktop", "linux-x86_64-gnu")
+
+
+def validate_release_scope(component, identities):
+    require(component == "suite" or component in PROJECTS, "Unsupported native release component")
+    require(identities, "Supply hosted.py native exports after actual platform qualification")
+    require(len(set(identities)) == len(identities), "Duplicate native role/target")
+    if component == "suite":
+        require(set(identities) == {(role, target) for role in PROJECTS for target in TARGETS},
+                "Suite hub requires all nine qualified installers")
+    elif component == "desktop":
+        require(identities == [LINUX_DESKTOP], "Desktop release requires one qualified Linux x86-64 Debian installer")
+    else:
+        require(all(role == component and target in TARGETS for role, target in identities),
+                "Wrong installer role or target for native release")
 
 
 def export(package, output, *, role, version, target, revision, sequence, qualification):
@@ -42,7 +57,9 @@ def export(package, output, *, role, version, target, revision, sequence, qualif
     for name, value in ((stem + "-application.json", descriptor), (stem + "-qualification.json", proof)):
         (output / name).write_text(json.dumps(value, indent=2) + "\n")
     shutil.copy2(package, output / package.name)
-    (output / "SHA256SUMS").write_text("".join(f"{digest_file(path)}  {path.name}\n" for path in sorted(output.iterdir())))
+    checksums = {path.name: digest_file(path) for path in sorted(output.iterdir())}
+    require(checksums[package.name] == descriptor["package"]["sha256"], "Native installer changed during export")
+    (output / "SHA256SUMS").write_text("".join(f"{digest}  {name}\n" for name, digest in checksums.items()))
     return descriptor
 
 

@@ -1,11 +1,14 @@
 """Release inputs are captured without native builds, downloads or live stores."""
 import importlib.util
+import io
 import json
 from pathlib import Path
 import sys
 import tempfile
+import tarfile
 import unittest
 from unittest.mock import patch
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -18,6 +21,42 @@ def module(name, path):
 
 
 class BuildInputTests(unittest.TestCase):
+    def test_managed_connect_staging_preserves_reviewed_archive_bytes(self):
+        sys.path.insert(0, str(ROOT / 'scripts/release'))
+        from artifacts import digest_file
+        from connect_payload import INSTALLERS, MANAGED, stage_managed
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            receipts = {}
+            installer_targets = []
+            for name, (platform, arch) in MANAGED.items():
+                file = root / name
+                directory = name.removesuffix('.tar.gz').removesuffix('.zip')
+                runtime = dict(connect='0.1.0-alpha.3', platform=platform, arch=arch)
+                if platform != 'Darwin':
+                    runtime['installer'] = 1
+                    installer_targets.append(name)
+                inventory = json.dumps(runtime).encode()
+                member = directory + '/runtime.json'
+                if file.suffix == '.zip':
+                    with zipfile.ZipFile(file, 'w') as archive:
+                        archive.writestr(member, inventory)
+                else:
+                    with tarfile.open(file, 'w:gz') as archive:
+                        entry = tarfile.TarInfo(member)
+                        entry.size = len(inventory)
+                        archive.addfile(entry, io.BytesIO(inventory))
+                receipts[name] = digest_file(file)
+            (root / 'SHA256SUMS').write_text(''.join(f'{sha}  {name}\n' for name, sha in receipts.items()))
+
+            stage_managed(root, root / 'bundled', '0.1.0-alpha.3')
+            self.assertEqual({name: digest_file(root / 'bundled' / name) for name in receipts}, receipts)
+            self.assertEqual(json.loads((root / 'bundled' / INSTALLERS).read_text()), installer_targets)
+            with self.assertRaisesRegex(ValueError, 'version or target'):
+                stage_managed(root, root / 'rejected', '0.1.0-alpha.2')
+            self.assertEqual(list((root / 'rejected').iterdir()), [])
+
     def test_container_receives_client_release_identity_and_only_public_config(self):
         packaging = module('suite_linux', 'scripts/package-linux.py')
         with tempfile.TemporaryDirectory() as temporary:

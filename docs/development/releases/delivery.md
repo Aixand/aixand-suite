@@ -161,3 +161,37 @@ table and labels. It never replaces existing assets or changes tags. Immutable
 releases cannot receive additional assets. Existing release checksum inventories
 are retained; `INSTALLERS-SHA256SUMS` specifically covers the nine installers.
 
+## Linux Desktop and Connect release
+
+Use `desktop/vVERSION` for a release of Aixand Suite Desktop on Linux x86-64.
+The version comes from the Desktop component. Export one qualified `desktop`
+package for `linux-x86_64-gnu`. The installed Debian package must advertise
+the managed Connect installers for Linux x86-64, macOS Apple silicon, and
+Windows x86-64. [Compose the managed Connect payload](composition.md#include-managed-connect-downloads)
+
+Use **Export qualified native release** with the Desktop tag, the authenticated
+build and the qualification index. Its report must match the Debian package's
+SHA-256, Desktop version, source revision, and release sequence. Select
+`native-exports: true` in **Prepare or publish GitHub release** after
+publication is authorized. The `suite/vVERSION` download hub continues to
+require its complete installer matrix.
+
+For a local dry run, first run `scripts/release/hosted.py` with the Desktop
+package and its actual platform qualification report. Then run the following
+from the same source revision on Linux with `dpkg-deb` available. Substitute the
+exact Desktop version and the directory from the qualification export.
+
+```sh
+python3 -B scripts/release/github-release.py prepare \
+  --tag desktop/vVERSION \
+  --native-directory build/native-exports \
+  --output build/desktop-release-preview
+cd build/desktop-release-preview
+sha256sum -c SHA256SUMS
+```
+
+Preparation extracts the three standalone companion downloads from the same
+qualified Debian package. It verifies their device targets and Connect version.
+`DESKTOP-DOWNLOADS.json` records the installer and companion files separately.
+The release notes and GitHub asset labels distinguish the Desktop download
+from the receiver downloads. The local prepare command writes files only.

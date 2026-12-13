@@ -1,6 +1,6 @@
 # Prepare and pair a receiving companion
 
-Prepare a Python 3.11+ receiver on Windows, macOS or Linux. The CLI commands below remain receiver setup examples. The Suite Devices/chat steps are a retained integration qualification procedure: [current Server handlers are absent](../reference/status.md), so this is not an available end-to-end UI workflow. Do not infer pairing or delivery from the UI alone.
+Prepare a Python 3.11+ receiver on Windows, macOS or Linux. Suite's Devices settings support pairing, status checks, and revocation. See [implementation status](../reference/status.md) for remote Chat and transfer routing.
 
 ## Set up
 
@@ -36,13 +36,10 @@ Prepare a Python 3.11+ receiver on Windows, macOS or Linux. The CLI commands bel
 6. In Suite, load NetBird devices, select the receiver, choose a unique name,
    and enter the one-time pairing code displayed by the companion. The code
    expires after ten minutes and is never entered in chat.
-7. Open a native chat associated with a saved project and ask:
-
-   > Copy `dist/app.zip` to my Windows PC.
-
-The source is on the **Suite host**, inside that chat's project. Files on the
-computer running your browser must first be uploaded into the project through
-another mechanism. A scratch chat without a saved project cannot send files.
+7. Check that the device says **Connected**. For revocation, open the device
+   details and select **Revoke access**. Keep the companion reachable until Suite
+   confirms removal. If the confirmation is lost, retry from the same device entry.
+   Generate a new pairing code on the companion when you want to reconnect it.
 
 To change a receiving folder or regenerate pairing, stop the companion, restart
 with the desired folder and `--pair`, and pair the device again in Suite. Pairing
@@ -84,12 +81,18 @@ Keep the companion running; automatic startup at login is not installed by this 
 
 The retained UI entry is **Direct Codex · native login**. Its application route is unavailable in this checkout. See the [direct session contract](../integrations/direct-codex.md) for approval, reconnect and process ownership.
 
-## Configure a manager interpreter
+## Configure managed Codex Chat
 
-Install optional packages in the selected manager environment with `python -m pip install "aixand-suite-connect[managers]"`. Compatible Agent Manager and Conversation Manager packages and the device's native Codex executable are required on macOS/Linux; Server Manager and Undercurrent are not required for this chat helper.
+Install and sign in to a compatible Codex CLI on the receiver. In a browser,
+open **Settings → Devices → Add device → Companion setup** and select the
+receiver's platform. Extract the [managed companion bundle](packaging.md#managed-companion-bundle)
+and follow the launch command shown in Suite. The Linux and Apple silicon bundles
+provide `bin/aixand-connect` and `bin/agent`. The Windows bundle provides
+`bin\aixand-connect.cmd` and `bin\agent.cmd`.
 
-Connect discovers Python environments through installed manager CLI scripts.
-If the SDK is in another environment, select its interpreter explicitly:
+If you manage your own Python environment, install the companion's
+`managers` extra there. Connect discovers manager environments through installed
+CLI scripts. You can also select the interpreter explicitly:
 
 ```sh
 python3 "$HOME/dev/aixand-connect.pyz" \
@@ -99,7 +102,44 @@ python3 "$HOME/dev/aixand-connect.pyz" \
 ```
 
 Keep the usual bind, receive directory, project roots and state directory when
-restarting; omit `--pair` to preserve pairing. SDK installation and the runtime
-remain device administration tasks. Discovery is cached for up to 30 seconds.
+restarting. Omit `--pair` to preserve an existing pairing. Discovery is cached for
+up to 30 seconds.
 
-The retained inventory UI is **Settings → Devices → Managers on this device → Check managers**. It lists Agent, Conversation, MCP, Prompt and Skill packages without launching a worker. Current Server routing must be restored before using that UI. Installed packages do not establish authentication or provider readiness. See [managed ownership and selection](../integrations/managers.md).
+Open **Settings → Devices** to check manager readiness and start a remote chat.
+Select **Auto** to use the receiver's profile selection policy or choose one of
+its configured profiles. The receiver uses the chosen profile's local login. See
+[managed ownership and selection](../integrations/managers.md).
+
+## Manage project folders
+
+On the receiving device, run the installed `aixand-connect` launcher with
+`projects list`, `projects add DIRECTORY`, or `projects remove DIRECTORY`.
+Use `aixand-connect.cmd` on Windows. Quote paths containing spaces.
+
+Run `projects snapshot DIRECTORY` to select where new project copies land.
+Choose another copy destination before removing the current one if you are
+keeping other roots. Restart the companion with its usual launcher to load the
+updated list and retain the pairing.
+
+In a new Suite chat, type `@remote:` and select a paired device. Choose or enter
+an approved folder on that device and send your message. The chooser uses the
+Server's paired-device list. Suite contacts the companion when you send.
+
+## Manage Codex authorizations
+
+In **Settings → Devices**, expand a paired device and select **Manage Codex
+authorizations**. Choose **Authorize on this device** and run the displayed
+command there using the installed companion launcher. Finish the Codex login
+and select **Check sign-in** in Suite. Choose the resulting profile explicitly
+when starting a remote chat.
+
+**Copy Server credentials** sends the selected Server profile's file-based
+Codex sign-in to a dedicated profile on the device. Pair the updated companion
+to register its encryption key. Choose **Save on this device** or **One chat,
+up to one hour**. The one-chat authorization expires one hour after it is
+created. The companion closes its managed sessions and removes expired copies.
+
+Select **Remove authorization** and confirm to end access early or remove a
+saved authorization. Keep the device reachable until it confirms removal. The
+Server's sign-in stays available. Provider-side expiry or revocation still
+controls credentials that were copied outside Aixand.

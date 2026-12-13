@@ -15,7 +15,7 @@ See [packaging](packaging.md) for deterministic archive contents and platform re
 
 ## Load the Server integration
 
-`AIXAND_CONNECT_SOURCE` selects the directory containing `aixand_connect`; alternatively install it in the `AGENTS_PYTHON` environment. These loading settings do not supply the missing application dispatch described in [integration status](../reference/status.md).
+`AIXAND_CONNECT_SOURCE` selects the directory containing `aixand_connect`. You can also install the package in the `AGENTS_PYTHON` environment. See [integration status](../reference/status.md) for the operations exposed by the Server.
 
 ## Run tests
 
@@ -29,7 +29,7 @@ On Windows the existing command is `py -3 -m unittest discover -s tests -v`; POS
 
 | Test file | Coverage and evidence limit |
 | --- | --- |
-| [test_connect.py](../../tests/test_connect.py) | Real loopback HTTP pairing, streaming, checksum/no-overwrite, path constraints, cancellation tombstones, lock and receiver/sender restart recovery; no real NetBird API |
+| [test_connect.py](../../tests/test_connect.py) | Real loopback HTTP pairing and revocation, missed revocation receipts, streaming, checksum/no-overwrite, path constraints, cancellation tombstones, lock and receiver/sender restart recovery. Device inventory uses test peers |
 | [test_codex.py](../../tests/test_codex.py) | Fake native stdio process, approvals, thread/session binding, event gaps, mutation deduplication, observation and idle eviction; no provider login qualification |
 | [test_managers.py](../../tests/test_managers.py) | Authenticated HTTP facade, argument allowlists, pinned interpreter/route, unavailable runtime, timeout uncertainty and bundled helper |
 | [test_managed_conversations.py](../../tests/test_managed_conversations.py) | Optional SDK fixture workers, retained references, operations, approvals, no replacement/replay, legacy binding rejection; requires installed SDKs |
@@ -38,9 +38,25 @@ On Windows the existing command is `py -3 -m unittest discover -s tests -v`; POS
 
 ## Cross-component review
 
-[Server protocol tests](../../../../apps/server/src/agents/connect-protocol.spec.ts) validate input schemas. [Download tests](../../../../apps/server/src/connect/connect.spec.ts) verify artifact delivery. [Web Connect documentation](../../../../apps/web/docs/modules/connect.md) links browser fixtures; mocked sockets qualify interaction and presentation only. Consult [Server implementation status](../../../../apps/server/docs/implementation-status.md) before selecting historical bridge test commands: some referenced legacy test modules are absent.
+[Server protocol tests](../../../../apps/server/src/agents/connect-protocol.spec.ts) validate input schemas. [Download tests](../../../../apps/server/src/connect/connect.spec.ts) verify artifact delivery. The [Suite bridge tests](../../../../apps/server/agent-bridge/tests/test_sdk_chat_routes.py) route approval, send retry and cancellation through a companion with a native Conversation Manager worker and a fake Codex CLI. The [Remote Chat browser tests](../../../../apps/web/tests/remote-chat.spec.ts) use mocked sockets. Consult [Server implementation status](../../../../apps/server/docs/implementation-status.md) for current routing.
 
 For archive changes, build twice to temporary paths, compare hashes and inspect ZIP members. Check `--help`/`--version` without starting a listener. For publication changes, use the site sync script with an isolated Suite overlay: it checks manifest schema, one H1, prohibited markup, file links and Markdown anchors before producing preview output. Diagrams additionally require `accTitle` and `accDescr`; source-only diagrams need no fabricated screenshots.
+
+## Check a managed bundle upgrade
+
+1. Install the older and newer archives into separate directories. Record both
+   launcher versions and SHA-256 hashes.
+2. Pair the older receiver in an isolated Suite workspace. Start a chat with an
+   explicit Agent Manager profile and leave a fixture approval pending.
+3. Stop the older companion and launch the newer copy with the same settings and
+   state directory. Omit `--pair` and keep the older Python runtime in place.
+4. Reopen the chat. Verify the same receiver, profile, session, and approval.
+   Answer the approval and retry the original send identity to check for duplicates.
+5. Start a new chat on the same profile and confirm that it uses the newer
+   bundle's interpreter.
+
+Record the peer discovery source, transport, and whether the check used a real
+Codex login or a fixture executable.
 
 The staged delivery report records checks actually run for this documentation change, including failures and environment restrictions. Commands described on this page are supported reading paths, not claims that every check passed in the current environment.
 

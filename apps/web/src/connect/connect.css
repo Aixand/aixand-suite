@@ -30,11 +30,15 @@
 .connect-row { display: flex; align-items: center; justify-content: space-between; gap: .6rem; flex-wrap: wrap; }
 .connect-row strong { overflow-wrap: anywhere; }
 .connect-path, .connect-setup { overflow-wrap: anywhere; }
+.connect-command-output { white-space: pre-wrap; max-height: 18rem; overflow: auto; }
 .connect-setup { padding-left: 1.3rem; }
 .connect-setup li { margin: .75rem 0; }
 .connect-setup pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85em; }
 .connect-transfer { margin: 1rem 0; }
 .connect-comparison-targets { display: grid; gap: .75rem; margin-top: .8rem; min-width: 0; }
+@media (min-width: 850px) {
+  .connect-comparison-targets { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .connect-transfer progress { width: 100%; margin-top: .6rem; accent-color: var(--accent, #5268df); }
 .connect-chat-location { display: flex; flex-wrap: wrap; gap: .25rem 1rem; padding: .5rem 1rem; font-size: .8125rem; border-bottom: 1px solid var(--bbb-border, #8884); }
 .connect-chat-location code { overflow-wrap: anywhere; min-width: 0; }

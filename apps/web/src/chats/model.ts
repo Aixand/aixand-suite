@@ -3,7 +3,7 @@ import type { ResourceReport, ResourceRequest } from '../agents/ResourcePicker'
 import type { ProfileSelection, ProfileDecision } from '../agents/profileSelection'
 import type { ChatCommand, CommandsState, CommandOutput } from './commands'
 import { useEffect, useRef, useState } from 'react'
-import type { ProjectRun, Transfer } from '../connect/model'
+import type { ComparisonRequest, ProjectRun, ProjectTestRequest, Transfer } from '../connect/model'
 import type { AgentsModel } from '../agents/model'
 import type { Discovery } from '../projects/model'
 import type { McpSnapshot } from '../agents/mcp'
@@ -207,7 +207,7 @@ export type QueuedMessage = {
   source?: ChatItem['source']
 }
 export type ChatQueue = { paused: boolean; reason?: string | null; messages: QueuedMessage[] }
-export type ChatSnapshot = Chat & { items: ChatItem[]; requests: ChatRequest[]; supervisionUpdates?: ChatItem[]; queue?: ChatQueue; launches?: ChatLaunch[]; workflows?: ChatWorkflow[]; discoveries?: Discovery[]; transfers?: Transfer[]; projectRuns?: ProjectRun[]; indexedHistory?: boolean; searchItemId?: string; historyTruncated?: boolean; historyCursor?: string | null; historyAfter?: string | null; historyUnavailable?: boolean; syncing?: boolean }
+export type ChatSnapshot = Chat & { items: ChatItem[]; requests: ChatRequest[]; supervisionUpdates?: ChatItem[]; queue?: ChatQueue; launches?: ChatLaunch[]; workflows?: ChatWorkflow[]; discoveries?: Discovery[]; fileTransfersAvailable?: boolean; transfers?: Transfer[]; projectCopyAvailable?: boolean; projectRuns?: ProjectRun[]; indexedHistory?: boolean; searchItemId?: string; historyTruncated?: boolean; historyCursor?: string | null; historyAfter?: string | null; historyUnavailable?: boolean; syncing?: boolean }
 export type HistoryPage = { items: ChatItem[]; cursor: string | null; after?: string | null; unavailable?: boolean }
 type Event =
   | { kind: 'metadata'; chat: Partial<Chat> }
@@ -329,6 +329,18 @@ export function useChats(agents: AgentsModel) {
     return rememberProjectRun(await api.current.request<ProjectRun>(`connect-project-${action}`, { chatId, runId, ...(targetId ? { targetId } : {}) }))
   }
 
+  async function copyProject(chatId: string, request: { key: string; deviceId: string }) {
+    return rememberProjectRun(await api.current.request<ProjectRun>('connect-project-copy', { ...request, chatId }))
+  }
+
+  async function startProjectTest(chatId: string, copyId: string, request: ProjectTestRequest) {
+    return rememberProjectRun(await api.current.request<ProjectRun>('connect-project-start', { ...request, chatId, copyId }))
+  }
+
+  async function compareProjectTests(chatId: string, request: ComparisonRequest) {
+    return rememberProjectRun(await api.current.request<ProjectRun>('connect-project-compare', { ...request, chatId }))
+  }
+
   function rememberTransfer(transfer: Transfer) {
     if (deleted.current.has(transfer.chatId)) return transfer
     setTransfers((previous) => {
@@ -340,6 +352,10 @@ export function useChats(agents: AgentsModel) {
   }
   async function transferAction(chatId: string, transferId: string, action: 'cancel' | 'check') {
     return rememberTransfer(await api.current.request<Transfer>(`connect-${action}`, { chatId, transferId }))
+  }
+
+  async function sendFile(chatId: string, request: { key: string; deviceId: string; path: string }) {
+    return rememberTransfer(await api.current.request<Transfer>('connect-send', { ...request, chatId }))
   }
 
   function rememberLaunch(launch: ChatLaunch) {
@@ -773,6 +789,6 @@ export function useChats(agents: AgentsModel) {
   async function amendWorkflow(args: object) { return rememberWorkflow(await api.current.request<ChatWorkflow>('chat-workflow-amend', args)) }
   async function enableWorkflowEdits(args: object) { return rememberWorkflow(await api.current.request<ChatWorkflow>('chat-workflow-enable-edits', args)) }
   const workflowRuns = Object.values(workflows).flat().sort((a, b) => b.createdAt - a.createdAt)
-  return { chats, snapshots, listReady, listLoading, listError, launches, projectRuns, projectRunAction, transfers, transferAction, workflows, workflowRuns, workflowError, workflowLoading, workflowReady, workflowNextOffset, loadWorkflowRuns, openWorkflowRun,
+  return { chats, snapshots, listReady, listLoading, listError, launches, projectRuns, projectRunAction, copyProject, startProjectTest, compareProjectTests, transfers, transferAction, sendFile, workflows, workflowRuns, workflowError, workflowLoading, workflowReady, workflowNextOffset, loadWorkflowRuns, openWorkflowRun,
     deletedIds, search, openMatch, refresh, markRead, create, inspectCreation, open, visit, activate, latest, loadOlder, loadNewer, send, commands, configure, confirmConfiguration, command, steer, queue, editQueued, removeQueued, resumeQueue, interrupt, answer, background, backgroundAgent, backgroundProcess, stopBackground, detach, previewDeletion, stopForDeletion, remove, openTerminal, releaseTerminal, startWorkflow, prepareWorkflow, workflowAction, amendWorkflow, enableWorkflowEdits }
 }

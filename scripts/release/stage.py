@@ -59,13 +59,15 @@ def require_runtime_target(manifest, target):
     require(actual == target, "Runtime target does not match requested target")
 
 
-def stage(root, component, output, *, runtime=None, built=None, target=None, server_source=None, baseline_runtime=None):
+def stage(root, component, output, *, runtime=None, built=None, target=None, server_source=None,
+          baseline_runtime=None, connect_bundles=None):
     root, output = Path(root).resolve(), Path(output).absolute()
     require(component in {"server", "web", "vox", "connect", "manager-sdk-runtime"},
             "Use the owning native installer or product engine for this component")
     require(not output.exists(), "Staging requires a fresh output directory")
     require(not output.is_relative_to(root / "apps") and not output.is_relative_to(root / "services"),
             "Keep staging outside source component directories")
+    require(connect_bundles is None or component == "connect", "Managed archives belong to Connect")
     inputs = {}
     runtime_path = None
     if component in {"server", "vox", "manager-sdk-runtime"}:
@@ -97,6 +99,8 @@ def stage(root, component, output, *, runtime=None, built=None, target=None, ser
         # Interpreter/native dependencies come from the explicitly selected,
         # inventory-verified runtime. Source code comes from this component.
         copy(runtime_path / "python", output / "python")
+        if (runtime_path / "python-requirements.lock").is_file():
+            copy(runtime_path / "python-requirements.lock", output / "python-requirements.lock")
         copy(runtime_path / "server/node_modules", output / "server/node_modules")
         for name in ("dist", "agent-bridge", "carrier-bridge", "recovery-worker", "shared", "package.json", "package-lock.json"):
             copy(source / name, output / "server" / name)
@@ -132,6 +136,10 @@ def stage(root, component, output, *, runtime=None, built=None, target=None, ser
     else:
         subprocess.run([sys.executable, "-B", str(root / "services/connect/build_companion.py"),
                         str(output / "companion.pyz")], check=True, cwd=root)
+        if connect_bundles is not None:
+            from components import inventory
+            from connect_payload import stage_managed
+            stage_managed(connect_bundles, output, inventory(root)["connect"]["version"])
     copy(root / "LICENSE", output / "LICENSE")
     return inputs
 
@@ -144,13 +152,14 @@ def main(argv=None):
     parser.add_argument("--baseline-runtime", type=Path)
     parser.add_argument("--version")
     parser.add_argument("--built", type=Path)
+    parser.add_argument("--connect-bundles", type=Path, help="Reviewed archives and SHA256SUMS for the Connect payload")
     parser.add_argument("--stage", type=Path, required=True)
     parser.add_argument("--target", required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--requires", type=Path)
     args = parser.parse_args(argv)
     inputs = stage(args.root, args.component, args.stage, runtime=args.runtime, built=args.built, target=args.target,
-                   baseline_runtime=args.baseline_runtime)
+                   baseline_runtime=args.baseline_runtime, connect_bundles=args.connect_bundles)
     requires = json.loads(args.requires.read_text()) if args.requires else {}
     print(json.dumps(package(args.root, args.component, args.stage, args.target, args.output,
                              requires=requires, inputs=inputs, version=args.version), indent=2))
