@@ -96,8 +96,16 @@ qualified nine-product kit with
 
 The Linux source build uses the published Agent Manager `0.1.3-beta.2` and
 Conversation Manager `0.1.3-beta.2` pins. Conversation Manager supplies Chat
-transcripts and durable queued follow-ups for delegated notifications. Bundled
-Conductor qualification for macOS and Windows is pending.
+transcripts and durable queued follow-ups for delegated notifications.
+
+A private Apple silicon Server build passed headless startup, Chat cutover and
+rollback, and delegated follow-up checks with the embedded Conductor runtime.
+[macOS Server qualification](https://github.com/Aixand/aixand-suite/actions/runs/49132264037)
+
+The standalone Conductor runtime passed on Windows x64. Windows Server Chat
+requires a Windows-compatible local transport before it can enable the Conductor
+route. Published Conductor product handoffs for macOS and Windows are pending.
+[Native Conductor qualification](https://github.com/Aixand/conductor/actions/runs/49130602883)
 
 The dependency lock lists `conductor.version` and `conductor.assets` keyed by
 native target. Each
