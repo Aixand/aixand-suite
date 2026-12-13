@@ -1,6 +1,6 @@
 """Portable orchestration; managers and application integrations are optional."""
 
-__version__ = "0.1.0a2"
+__version__ = "0.1.0a3"
 # Authenticated application operation protocol for captured tool contracts.
 PROTOCOL = "aixand-suite/broker-1"
 

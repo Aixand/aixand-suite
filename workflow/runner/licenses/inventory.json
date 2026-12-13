@@ -9,8 +9,8 @@
     "ir:crates/aixand-ir-runner/Cargo.toml": "3959fc2297e1672023a36b4383d8ecba59bcc1d733ae6204cdb39ffbd8cd0062",
     "ir:crates/aixand-ir-verifier/Cargo.toml": "a0fd50ee339ad04fa86e7cd1f282b0750f55c98e0a46662ab5783579a9f10c22",
     "ir:crates/aixand-ir/Cargo.toml": "cd6f5983a24209d2770d0e67485cbd65fa18853de85a49f79f384f717c486b9d",
-    "runner:Cargo.lock": "ca78b7db6282aa95f879a7a4035ba677273d6a64720d2051f171990b7ffb73ce",
-    "runner:Cargo.toml": "889d005cd2d04e326fb623c73ba44ccd906ab4580af642b8fbbe5a5a3bd8a8b9",
+    "runner:Cargo.lock": "0a5b6879ab47a5633586b84cba83cfaa2523e80ff221493a1933a419d5df9520",
+    "runner:Cargo.toml": "e185e15ee38d5ec2589b51aedb263a03683d8a5edc4ce0adc7dacc8fa784c209",
     "runner:LICENSE": "8fcd1a613b2bfb545733f1d98aa0cc5f932ebd9fbbc3623cb07c1572ed91ead3",
     "runner:licenses/inputs/jsonschema-LICENSE.txt": "117829c3ca21efb132d81a44b55363d395ab8eea18526873bc828da4c0e5f038",
     "runner:licenses/inputs/provenance.json": "900d95892727834e6f5995572f56189c8c1896648df39583b22e637bdd7176aa",
@@ -29,7 +29,7 @@
   },
   "outputs": {
     "RUST-STDLIB.html": "90567e2718bf7fd65a71a3a43c5596488e80e5f51ed02bfea6fec54458b5f3d1",
-    "THIRD-PARTY-NOTICES.txt": "5fd59264697fc9cf64ab1edfaa88a2b92eca3e2b2a69dcc4696d14697b8af637"
+    "THIRD-PARTY-NOTICES.txt": "96c9300664585cb058b5dbe869118a781ea2747182e2194c465b74baea338317"
   },
   "packages": [
     {
@@ -160,7 +160,7 @@
       "source_files": {
         "runner:LICENSE": "8fcd1a613b2bfb545733f1d98aa0cc5f932ebd9fbbc3623cb07c1572ed91ead3"
       },
-      "version": "0.1.0-alpha.2"
+      "version": "0.1.0-alpha.3"
     },
     {
       "archive_sha256": null,
