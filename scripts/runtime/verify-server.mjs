@@ -6,11 +6,14 @@ import { promisify } from 'node:util'
 import { mkdtemp, mkdir, readFile, rm, realpath } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { delimiter, join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { createServer } from 'node:net'
 import { nodePath, pythonPath, windows } from './platform.mjs'
 
 const execute = promisify(execFile), root = resolve(process.argv[2])
+const expectedConductorRelease = process.argv[3]
+if (expectedConductorRelease) assert.match(expectedConductorRelease, /^[a-f0-9]{64}$/u)
 // Darwin's per-user temporary directory can exceed Unix socket path limits.
 const directory = await realpath(await mkdtemp(join(process.platform === 'darwin' ? '/tmp' : tmpdir(), 'aixand-headless-proof-')))
 const home = join(directory, 'home with spaces'), base = join(directory, 'workspace')
@@ -30,7 +33,7 @@ const run = async (file, args = []) => (await execute(nodePath(root), [join(root
   { env, cwd: root, timeout: 30 * 60_000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 })).stdout
 const runtime = async (...args) => JSON.parse(await run('runtime.mjs', args))
 const manifest = JSON.parse(await readFile(join(root, 'manifest.json'), 'utf8'))
-let cookie
+let cookie, conductor
 try {
   assert.equal(existsSync(join(root, 'web')), false, 'Server must exclude frontend files')
   assert.equal(manifest.installation?.role || manifest.role, 'server')
@@ -71,7 +74,32 @@ try {
   assert.equal((await runtime('status')).running, false)
   assert.equal((await runtime('start')).running, true)
   assert.equal((await fetch(address + '/api/auth/session', { headers: { Cookie: cookie } })).status, 200)
-  console.log(JSON.stringify({ verified: true, build: manifest.build, checks: ['frontend absent', 'console version', ...(!windows ? ['hidden terminal password initialization'] : []), 'required product setup', 'runtime dependencies',
+  if (expectedConductorRelease) {
+    const { configuration } = await import(pathToFileURL(join(root, 'runtime.mjs')))
+    const config = configuration(root, env)
+    const installed = await runtime('setup', 'products')
+    const receipt = JSON.parse(await readFile(join(installed.prefix, 'installation-receipt.json'), 'utf8'))
+    const product = receipt.products.conductor
+    assert.equal(installed.scope, 'private')
+    assert.equal(product.product.release, expectedConductorRelease)
+    assert.equal(config.conductorRoot, join(installed.prefix, product.payload, 'runtime'))
+    assert.equal(config.env.SUITE_CONDUCTOR_CHAT_ROUTE, '1')
+    assert(existsSync(config.env.SUITE_CONDUCTOR_CLI))
+
+    const bridge = join(root, 'server', 'agent-bridge')
+    await execute(pythonPath(join(root, 'python')), ['-B', '-m', 'unittest', '-v',
+      'test_sdk_chat_routes.SuiteSdkChatRoutes.test_conductor_cutover_and_rollback_preserve_existing_chat_and_pending_operations',
+      'test_sdk_chat_routes.SuiteSdkChatRoutes.test_conductor_adopts_legacy_suite_assignment_with_its_recorded_parent',
+      'test_sdk_chat_routes.SuiteSdkChatRoutes.test_conductor_resumes_opted_in_parent_delivery_after_suite_restart',
+      'test_sdk_chat_routes.SuiteSdkChatRoutes.test_conductor_returns_one_carrier_report_notification_to_the_exact_suite_parent',
+    ], { cwd: root, env: { ...env, AIXAND_TEST_CONDUCTOR_ROOT: config.conductorRoot,
+      SUITE_CONDUCTOR_NODE: nodePath(root),
+      PYTHONPATH: [bridge, join(root, 'server', 'shared'), join(bridge, 'tests'),
+        resolve(import.meta.dirname, '../../mcps/orchestration/tests')].join(delimiter),
+    }, timeout: 15 * 60_000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 })
+    conductor = { release: product.product.release, managedChatRoute: true, chatTestsPassed: 4 }
+  }
+  console.log(JSON.stringify({ verified: true, conductor, build: manifest.build, checks: ['frontend absent', 'console version', ...(!windows ? ['hidden terminal password initialization'] : []), 'required product setup', 'runtime dependencies',
     'headless startup', 'idempotent start', 'API health', 'no web routes', 'authentication required', 'password and session', 'origin and CSRF retained', 'restart preserves authentication'], nativeRuntimeTested: true }))
 } finally {
   await runtime('stop').catch(() => {})

@@ -176,8 +176,14 @@ def finish(args, runtime, suite, output, cache, manifest):
     products = args.product_releases
     if products is None:
         products = output/'products-kit'
+        conductor = ['--conductor', args.conductor_product] if args.conductor_product else []
         run(sys.executable, suite/'scripts/package-products.py', '--source', suite.parent,
-            '--build', '--work', output/'product-builds', '--output', products)
+            '--build', '--work', output/'product-builds', '--output', products, *conductor)
+    elif args.conductor_product:
+        extended = output/'products-with-conductor'
+        run(sys.executable, suite/'scripts/package-products.py', '--source', suite.parent,
+            '--base-kit', products, '--conductor', args.conductor_product, '--output', extended)
+        products = extended
     return build_editions(runtime, products, output/'installers', args.edition,
         desktop=None if args.runtime_only else suite/'apps/desktop', native=native,
         package=args.package, native_installers=not args.runtime_only)
@@ -195,7 +201,10 @@ def main():
     parser.add_argument('--edition', choices=['distributed'], default='distributed')
     parser.add_argument('--package', choices=['desktop', 'client', 'server', 'both', 'all'], default='all')
     parser.add_argument('--product-releases', type=Path)
+    parser.add_argument('--conductor-product', type=Path)
     args = parser.parse_args()
+    if args.conductor_product and (args.cross or args.package == 'client'):
+        parser.error('A Conductor handoff requires a native Server or Desktop build')
     if os.name != 'nt' and not args.cross:
         parser.error('This builder requires native Windows x64, or --cross for a test installer.')
     source, output, cache = args.source.resolve(), args.output.resolve(), args.cache.resolve()

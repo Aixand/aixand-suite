@@ -1,7 +1,7 @@
 param([switch]$WithoutVoice, [switch]$RuntimeOnly, [string]$OutputDirectory,
     [ValidateSet('distributed')][string]$Edition='distributed',
     [ValidateSet('desktop','client','server','both','all')][string]$Package='all',
-    [string]$ProductReleases)
+    [string]$ProductReleases, [string]$ConductorProduct)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $env:PYTHONUTF8 = '1'
@@ -28,6 +28,7 @@ $arguments = @('run', '--no-project', '--python', '3.12.14', 'python', (Join-Pat
 $arguments += @('--edition', $Edition)
 $arguments += @('--package', $Package)
 if ($ProductReleases) { $arguments += @('--product-releases', $ProductReleases) }
+if ($ConductorProduct) { $arguments += @('--conductor-product', $ConductorProduct) }
 if ($WithoutVoice) { $arguments += '--without-voice' }
 if ($RuntimeOnly) { $arguments += '--runtime-only' }
 $env:PATH = "$(Split-Path $uv);$env:PATH"

@@ -20,6 +20,7 @@ def main():
     parser.add_argument('--edition', choices=['distributed'], default='distributed')
     parser.add_argument('--package', choices=['desktop', 'client', 'server', 'both', 'all'], default='all')
     parser.add_argument('--product-releases', type=Path)
+    parser.add_argument('--conductor-product', type=Path)
     parser.add_argument('--local-sources', action='store_true', help='Use the sibling Undercurrent source for platform adapters')
     args = parser.parse_args()
     if os.name != 'nt' or platform.machine().lower() not in ('amd64', 'x86_64'):
@@ -51,6 +52,8 @@ def main():
                    '--edition', args.edition, '--package', args.package]
         if args.product_releases:
             command += ['--product-releases', args.product_releases.resolve()]
+        if args.conductor_product:
+            command += ['--conductor-product', args.conductor_product.resolve()]
         if args.without_voice:
             command.append('--without-voice')
         if args.runtime_only:
