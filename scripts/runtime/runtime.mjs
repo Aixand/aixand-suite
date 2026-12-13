@@ -201,9 +201,11 @@ export function configuration(root = runtimeRoot, input = process.env) {
       SUITE_CONDUCTOR_CHAT_ROUTE: '1',
       SUITE_CONDUCTOR_NODE: nodePath(root),
       SUITE_CONDUCTOR_CLI: conversationCli,
+      SUITE_CONDUCTOR_OPERATIONS_CLI: join(conductor, 'operation-management/dist/cli.js'),
+    })
+    if (!windows) Object.assign(env, {
       SUITE_CONDUCTOR_WORKFLOW_MODULE: join(conductor, 'workflows/dist/local.js'),
       SUITE_CONDUCTOR_WORKFLOW_HOME: join(base, 'conductor-workflow'),
-      SUITE_CONDUCTOR_OPERATIONS_CLI: join(conductor, 'operation-management/dist/cli.js'),
       SUITE_CONDUCTOR_OPERATIONS_MODULE: join(conductor, 'operation-management/dist/local.js'),
       SUITE_CONDUCTOR_OPERATIONS_HOME: join(base, 'conductor-operations'),
     })

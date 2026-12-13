@@ -1450,11 +1450,11 @@ class SuiteSdkChatRoutes(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(next(link["target"]["id"] for link in legacy_send["links"]
                                   if link["relation"] == "turn"), previous_turn["turnId"])
 
-            async def drop_after_dispatch(connection, dispatch):
+            async def drop_after_dispatch(connection, dispatch, *, multiple=False):
                 async def lose_reply(request):
                     await dispatch(request)
                     raise OSError("Fixture lost the owner reply")
-                await serve_receipt(connection, lose_reply)
+                await serve_receipt(connection, lose_reply, multiple=multiple)
 
             serve_receipt = conductor_conversation.serve_receipt
             launch = {"key": "conductor-chat", "profile": "work", "mode": "chat", "permissionMode": "workspace-write"}

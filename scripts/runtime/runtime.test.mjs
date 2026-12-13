@@ -116,7 +116,7 @@ test('Server Automation is opt-in and shares the installed workflow authority', 
   } finally { await rm(root, { recursive: true, force: true }) }
 })
 
-test('a packaged Conductor uses installer paths and workspace-owned state', { skip: process.platform === 'win32' }, async () => {
+test('a packaged Conductor uses installer paths and workspace-owned state', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'aixand-conductor-config-'))
   try {
     const root = join(directory, 'runtime'), base = join(directory, 'workspace')
@@ -125,12 +125,19 @@ test('a packaged Conductor uses installer paths and workspace-owned state', { sk
     assert.equal(configuration(root, input).env.SUITE_CONDUCTOR_CLI, undefined)
     await mkdir(dist, { recursive: true })
     await writeFile(join(dist, 'cli.js'), '')
+    const windows = process.platform === 'win32'
+    if (windows) {
+      assert.equal(configuration(root, input).env.SUITE_CONDUCTOR_CHAT_ROUTE, undefined)
+      const relay = join(root, 'conductor/packages/integrations/manager-suite/dist')
+      await mkdir(relay, { recursive: true })
+      await writeFile(join(relay, 'suite-relay.js'), '')
+    }
     const { env } = configuration(root, input)
     assert.equal(env.SUITE_CONDUCTOR_CLI, join(dist, 'cli.js'))
-    assert.equal(env.SUITE_CONDUCTOR_NODE, join(root, 'node/bin/node'))
+    assert.equal(env.SUITE_CONDUCTOR_NODE, join(root, windows ? 'node/node.exe' : 'node/bin/node'))
     assert.equal(env.SUITE_CONDUCTOR_CHAT_ROUTE, '1')
-    assert.equal(env.SUITE_CONDUCTOR_WORKFLOW_HOME, join(base, 'conductor-workflow'))
-    assert.equal(env.SUITE_CONDUCTOR_OPERATIONS_HOME, join(base, 'conductor-operations'))
+    assert.equal(env.SUITE_CONDUCTOR_WORKFLOW_HOME, windows ? undefined : join(base, 'conductor-workflow'))
+    assert.equal(env.SUITE_CONDUCTOR_OPERATIONS_HOME, windows ? undefined : join(base, 'conductor-operations'))
   } finally { await rm(directory, { recursive: true, force: true }) }
 })
 
