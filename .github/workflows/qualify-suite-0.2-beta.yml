@@ -1,0 +1,91 @@
+name: Qualify Suite 0.2.0-beta.1 native installers
+on:
+  push:
+    branches: [qualification/suite-0.2.0-beta.1]
+    paths: [.github/workflows/qualify-suite-0.2-beta.yml, 'scripts/qualification/**']
+permissions:
+  contents: read
+  actions: read
+env:
+  SUITE_BUILD_RUN: '49105568667'
+  SUITE_CANDIDATE_VERSION: '0.2.0-beta.1'
+  SUITE_CANDIDATE_SEQUENCE: '1797162361171'
+  SUITE_CANDIDATE_SOURCE: '03316197fb65ad41b2888dffa072ac716be77020'
+jobs:
+  build-ready:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 125
+    steps:
+      - name: Wait for the exact candidate build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run watch "$SUITE_BUILD_RUN" --repo "$GITHUB_REPOSITORY" --interval 20 --exit-status
+  proof:
+    needs: build-ready
+    strategy:
+      fail-fast: false
+      matrix:
+        role: [desktop, client, server]
+        platform:
+          - os: ubuntu-22.04
+            target: linux-x86_64-gnu
+            artifact: aixand-desktop-client-server-Linux-X64
+          - os: macos-26
+            target: macos-arm64
+            artifact: aixand-desktop-client-server-macOS-ARM64
+          - os: windows-2022
+            target: windows-x86_64-msvc
+            artifact: aixand-desktop-client-server-Windows-X64
+    runs-on: ${{ matrix.platform.os }}
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
+        with:
+          python-version: '3.12.10'
+      - name: Authenticate and download the retained native build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_NAME: ${{ matrix.platform.artifact }}
+        shell: bash
+        run: |
+          git diff --exit-code "$SUITE_CANDIDATE_SOURCE" HEAD -- scripts/runtime
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SUITE_BUILD_RUN" |
+            jq -e --arg repo "$GITHUB_REPOSITORY" --arg sha "$SUITE_CANDIDATE_SOURCE" '
+              .head_repository.full_name == $repo and .head_sha == $sha
+              and .conclusion == "success" and .path == ".github/workflows/installer-editions.yml"'
+          gh run download "$SUITE_BUILD_RUN" --repo "$GITHUB_REPOSITORY" --name "$ARTIFACT_NAME" --dir build/candidates
+      - name: Install Linux native test dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install --no-install-recommends libwebkit2gtk-4.1-0 libayatana-appindicator3-1 librsvg2-2 libespeak-ng1 ffmpeg xvfb xauth dbus-x11 x11-utils lsof
+      - name: Exercise native installation and recovery on Linux or macOS
+        if: runner.os != 'Windows'
+        env:
+          SUITE_TARGET: ${{ matrix.platform.target }}
+          SUITE_ROLE: ${{ matrix.role }}
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo --preserve-env=SUITE_CANDIDATE_VERSION,SUITE_CANDIDATE_SEQUENCE,SUITE_CANDIDATE_SOURCE \
+              "$(command -v python)" -B scripts/qualification/qualify-suite-beta-native.py build/candidates build/proof "$SUITE_TARGET" --role "$SUITE_ROLE"
+          else
+            python -B scripts/qualification/qualify-suite-beta-native.py build/candidates build/proof "$SUITE_TARGET" --role "$SUITE_ROLE"
+          fi
+      - name: Exercise native installation and recovery on Windows
+        if: runner.os == 'Windows'
+        env:
+          SUITE_ROLE: ${{ matrix.role }}
+        shell: pwsh
+        run: ./scripts/qualification/qualify-suite-beta-windows.ps1 -Role "$env:SUITE_ROLE" -Artifact build/candidates -Evidence build/proof
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: suite-0.2-beta-native-${{ matrix.platform.target }}-${{ matrix.role }}
+          path: build/proof/
+          if-no-files-found: warn
+          retention-days: 30
