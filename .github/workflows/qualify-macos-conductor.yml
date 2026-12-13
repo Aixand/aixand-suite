@@ -1,0 +1,85 @@
+name: Qualify Suite Server with Conductor on macOS
+
+on:
+  push:
+    branches: [qualification/macos-conductor]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  server:
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      AIXAND_RELEASE_SEQUENCE: '0'
+      PYTHONDONTWRITEBYTECODE: '1'
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3
+        with:
+          path: aixand-suite
+          persist-credentials: false
+      - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3
+        with:
+          repository: Aixand/conductor
+          ref: 6555dba563925008656d36abfced0d93c6742052
+          path: conductor
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.21.0'
+      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
+        with:
+          python-version: '3.12.10'
+      - uses: astral-sh/setup-uv@eb1897b8dc4b5d5bfe39a428a8f2304605e0983c
+        with:
+          version: '0.12.7'
+          enable-cache: false
+      - name: Package and exercise native Conductor
+        working-directory: conductor
+        run: |
+          npm install --global pnpm@11.24.0
+          pnpm install --frozen-lockfile
+          pnpm build
+          python -B scripts/runtime/package-suite.py --output "$RUNNER_TEMP/conductor/runtime"
+          cp scripts/runtime/launch.mjs "$RUNNER_TEMP/conductor/launch.mjs"
+          node scripts/runtime/verify-launch.mjs "$RUNNER_TEMP/conductor" macos-arm64
+      - name: Build the private Server runtime and run the existing headless checks
+        working-directory: aixand-suite
+        run: |
+          python -B scripts/package-macos.py --output build/native --package server \
+            --runtime-only --without-voice --conductor-runtime "$RUNNER_TEMP/conductor/runtime"
+      - name: Verify Suite selects Conductor and preserves chat and delegated follow-ups
+        working-directory: aixand-suite
+        run: |
+          runtime="$PWD/build/native/output/installers/server/runtime"
+          fixture="$(mktemp -d /tmp/axq.XXXXXX)"
+          trap 'rm -rf "$fixture"' EXIT
+          mkdir "$fixture/home"
+          export HOME="$fixture/home" TMPDIR="$fixture"
+          export AIXAND_LOCAL_HOME="$fixture/state" AIXAND_SHARED_PRODUCT_PREFIX="$fixture/products"
+          export AIXAND_TEST_CONDUCTOR_ROOT="$runtime/conductor" SUITE_CONDUCTOR_NODE="$runtime/node/bin/node"
+          export PYTHONPATH="$PWD/apps/server/agent-bridge:$PWD/apps/server/shared:$PWD/apps/server/agent-bridge/tests"
+
+          "$SUITE_CONDUCTOR_NODE" --input-type=module - "$runtime" <<'JS'
+          import assert from 'node:assert/strict'
+          import { existsSync } from 'node:fs'
+          import { join } from 'node:path'
+          import { pathToFileURL } from 'node:url'
+
+          const root = process.argv[2]
+          const { configuration } = await import(pathToFileURL(join(root, 'runtime.mjs')))
+          const { env } = configuration(root)
+          assert.equal(env.SUITE_CONDUCTOR_CHAT_ROUTE, '1')
+          assert.equal(env.SUITE_CONDUCTOR_NODE, process.env.SUITE_CONDUCTOR_NODE)
+          assert.equal(existsSync(env.SUITE_CONDUCTOR_CLI), true)
+          JS
+          "$runtime/python/bin/python3" -I -B -c \
+            'from importlib.metadata import version; assert version("aixand-conversation-manager") == "0.1.3b2"'
+          "$runtime/python/bin/python3" -B -m unittest -v \
+            test_sdk_chat_routes.SuiteSdkChatRoutes.test_conductor_cutover_and_rollback_preserve_existing_chat_and_pending_operations \
+            test_sdk_chat_routes.SuiteSdkChatRoutes.test_conductor_adopts_legacy_suite_assignment_with_its_recorded_parent \
+            test_sdk_chat_routes.SuiteSdkChatRoutes.test_conductor_resumes_opted_in_parent_delivery_after_suite_restart \
+            test_sdk_chat_routes.SuiteSdkChatRoutes.test_conductor_returns_one_carrier_report_notification_to_the_exact_suite_parent

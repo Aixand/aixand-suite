@@ -30,6 +30,7 @@ def main():
     parser.add_argument("--edition", choices=["distributed"], default="distributed")
     parser.add_argument("--package", choices=["desktop", "client", "server", "both", "all"], default="all")
     parser.add_argument("--product-releases", type=Path)
+    parser.add_argument("--conductor-runtime", type=Path, help="Embed a locally packaged Conductor runtime")
     parser.add_argument("--without-voice", action="store_true")
     parser.add_argument("--runtime-only", action="store_true")
     parser.add_argument('--local-sources', action='store_true', help='Use the sibling Undercurrent source for platform adapters')
@@ -80,6 +81,8 @@ def main():
             "--node", node, "--edition", args.edition, "--package", args.package]
         if args.product_releases:
             command += ["--product-releases", args.product_releases.resolve()]
+        if args.conductor_runtime:
+            command += ["--conductor-runtime", args.conductor_runtime.resolve()]
         if args.without_voice:
             command.append("--without-voice")
         if args.runtime_only:
