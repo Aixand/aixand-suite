@@ -1,6 +1,7 @@
 // Real headless runtime qualification. All state, profiles and commands belong
 // to this fixture; no provider account or developer workspace is accessed.
 import assert from 'node:assert/strict'
+import { verifyConnectDownloads } from '../qualification/verify-connect-downloads.mjs'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { mkdtemp, mkdir, readFile, rm, realpath } from 'node:fs/promises'
@@ -65,6 +66,7 @@ try {
   const session = await fetch(address + '/api/auth/session', { headers: { Cookie: cookie } })
   assert.equal(session.status, 200)
   const { csrfToken } = await session.json()
+  await verifyConnectDownloads(address, cookie)
   const badOrigin = await fetch(address + '/api/auth/logout', { method: 'POST', headers: { Origin: 'https://untrusted.example', Cookie: cookie, 'X-CSRF-Token': csrfToken } })
   assert.equal(badOrigin.status, 403)
   await runtime('stop')

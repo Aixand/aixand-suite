@@ -1,5 +1,6 @@
 // Exercise real onboarding, product receipts, normal commands, and Suite removal.
 import assert from 'node:assert/strict'
+import { verifyConnectDownloads } from '../qualification/verify-connect-downloads.mjs'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { mkdtemp, mkdir, readFile, realpath, writeFile, rename } from 'node:fs/promises'
@@ -114,6 +115,7 @@ try {
   const password = 'Edition installation check 893!'
   await request('auth/setup', { password, confirmation: password }, 201)
   const session = await request('auth/session'); csrf = session.csrfToken
+  await verifyConnectDownloads(address, cookie)
   const pending = await request('auth/installation/status')
   assert.equal(pending.edition, manifest.installation.edition)
   assert.equal(pending.ready, false)
