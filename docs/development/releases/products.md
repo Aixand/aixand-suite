@@ -80,12 +80,29 @@ version when deliberately refreshing those bundled dependencies.
 
 Conductor publishes its own product version and native handoff. The first target
 is Linux x86-64 GNU. Use the Conductor release procedure to export an archive and
-matching installation verification. Collect that same handoff with
-`package-linux.py --conductor-product PATH`. The same handoff can extend a
-qualified nine-product kit with `package-products.py --base-kit KIT --conductor PATH`.
+matching installation verification. The Suite dependency lock pins the published Conductor `0.1.0-alpha.3` archive
+for Linux x86-64 GNU. A clean development Server build resolves the pin through
+the product kit:
 
-After an immutable archive is published, the Suite dependency lock can pin it
-under `conductor` with its `version` and `assets` keyed by native target. Each
+```sh
+python3 -B scripts/package-linux.py --engine docker --without-voice \
+  --package server --output build/conductor-linux
+```
+
+To use a different qualified handoff locally, pass
+`package-linux.py --conductor-product PATH`. You can also extend an existing
+qualified nine-product kit with
+`package-products.py --base-kit KIT --conductor PATH`.
+
+The Linux source build uses the published Agent Manager `0.1.3-beta.2` and
+Conversation Manager `0.1.3-beta.1` pins. The published Conversation Manager
+supports Chat transcripts. Durable follow-ups for delegated notifications and
+supervisors require the owner's `Conversation.enqueue_followup` API, which is
+still under development. Bundled Conductor qualification for macOS and Windows
+is pending.
+
+The dependency lock lists `conductor.version` and `conductor.assets` keyed by
+native target. Each
 asset records `filename`, `url`, `sha256`, `manifestSha256`, and
 `productRelease`. Product kit builds verify these identities before collecting
 the handoff. Suite keeps its existing product engine and release catalog.
