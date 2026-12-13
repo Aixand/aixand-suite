@@ -2,14 +2,21 @@
   "conductor": {
     "assets": {
       "linux-x86_64-gnu": {
-        "filename": "conductor-0.1.0-alpha.3-linux-x86_64-gnu.tar.gz",
-        "manifestSha256": "84eaaddd2fd6caf0398685e8423777a8d0b6390849ea25cdb9c559f4c9e66f3d",
-        "productRelease": "14e5732e41a78aa2b2da106c50c6bee33e864e0c4e985f17819b4834dbabc59a",
-        "sha256": "78270ade2f7cabbb795acf7db53618f89105085bb9bcd168ff13126c20910aaa",
-        "url": "https://github.com/Aixand/conductor/releases/download/v0.1.0-alpha.3/conductor-0.1.0-alpha.3-linux-x86_64-gnu.tar.gz"
+        "filename": "conductor-0.1.0-alpha.4-linux-x86_64-gnu.tar.gz",
+        "manifestSha256": "8fdda78fcd7f73634786e6ec4acdf936e3c8ef0887104ecf13d38458f14f175a",
+        "productRelease": "6b220ac8b49fac390eb97b4c1b3b3256e4323336a41fc61a12f982e787e58868",
+        "sha256": "7cd2dbfd4dea31248f2d539cdd462928bfdef66bac1270053d3ae1d855c9ce72",
+        "url": "https://github.com/Aixand/conductor/releases/download/v0.1.0-alpha.4/conductor-0.1.0-alpha.4-linux-x86_64-gnu.tar.gz"
+      },
+      "macos-arm64": {
+        "filename": "conductor-0.1.0-alpha.4-macos-arm64.tar.gz",
+        "manifestSha256": "76d0c012f3d1956d62ca1cb528225aa94bebef73dde5434f97d7ef5c26262754",
+        "productRelease": "179fef09d177d103a142eed4bf824dcf026338aad8a3ad6dbc193e269fc9a21b",
+        "sha256": "f85ea5b14d1300ccb8810fb5fc748c9f76042959553e20695d2b492cb94444f5",
+        "url": "https://github.com/Aixand/conductor/releases/download/v0.1.0-alpha.4/conductor-0.1.0-alpha.4-macos-arm64.tar.gz"
       }
     },
-    "version": "0.1.0-alpha.3"
+    "version": "0.1.0-alpha.4"
   },
   "products": {
     "agent-manager": {

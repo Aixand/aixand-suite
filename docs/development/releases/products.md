@@ -78,11 +78,12 @@ version when deliberately refreshing those bundled dependencies.
 
 ## Standalone Conductor delivery
 
-Conductor publishes its own product version and native handoff. The first target
-is Linux x86-64 GNU. Use the Conductor release procedure to export an archive and
-matching installation verification. The Suite dependency lock pins the published Conductor `0.1.0-alpha.3` archive
-for Linux x86-64 GNU. A clean development Server build resolves the pin through
-the product kit:
+Conductor publishes its own product version and native handoff. The Suite
+dependency lock pins Conductor `0.1.0-alpha.4` for Linux x86-64 GNU and Apple
+silicon macOS. Development Server builds on those targets resolve the pin
+through the product kit. [Native Conductor releases](https://github.com/Aixand/conductor/releases/tag/v0.1.0-alpha.4)
+
+Build the Linux Server with:
 
 ```sh
 python3 -B scripts/package-linux.py --engine docker --without-voice \
@@ -104,7 +105,7 @@ rollback, and delegated follow-up checks with the embedded Conductor runtime.
 
 The standalone Conductor runtime passed on Windows x64. Windows Server Chat
 requires a Windows-compatible local transport before it can enable the Conductor
-route. Published Conductor product handoffs for macOS and Windows are pending.
+route. A published Windows Conductor product handoff is pending.
 [Native Conductor qualification](https://github.com/Aixand/conductor/actions/runs/49130602883)
 
 The dependency lock lists `conductor.version` and `conductor.assets` keyed by
