@@ -282,6 +282,37 @@ class CompletionReadStateTests(unittest.IsolatedAsyncioTestCase):
         self.store.watch.assert_not_called()
 
 
+class SuiteConductorRelay(unittest.IsolatedAsyncioTestCase):
+    async def test_connection_requires_capability_and_retains_the_owner_for_multiple_requests(self):
+        from application.services.conductor_conversation import loopback_relay
+
+        dispatch = AsyncMock(side_effect=lambda request: request["sequence"])
+        async with loopback_relay(dispatch, multiple=True) as descriptor:
+            _, port, capability = descriptor.split(":")
+            address = ("127.0.0.1", int(port))
+            async with asyncio.timeout(5):
+                denied, writer = await asyncio.open_connection(*address)
+                try:
+                    writer.write(b"x" * 64 + b'\n{"sequence":0}\n')
+                    await writer.drain()
+                    self.assertEqual(await denied.read(), b"")
+                    dispatch.assert_not_awaited()
+                finally:
+                    writer.close()
+                    await writer.wait_closed()
+
+                allowed, writer = await asyncio.open_connection(*address)
+                try:
+                    writer.write(capability.encode("ascii") + b'\n{"sequence":1}\n{"sequence":2}\n')
+                    await writer.drain()
+                    self.assertEqual(json.loads(await allowed.readline()), {"result": 1})
+                    self.assertEqual(json.loads(await allowed.readline()), {"result": 2})
+                    self.assertEqual(dispatch.await_count, 2)
+                finally:
+                    writer.close()
+                    await writer.wait_closed()
+
+
 class SuiteSdkChatRoutes(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -1309,7 +1340,7 @@ class SuiteSdkChatRoutes(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(error.exception.code, "legacy_read_only")
         self.assertEqual(path.read_bytes(), before)
 
-    @unittest.skipUnless(os.environ.get("AIXAND_TEST_CONDUCTOR_ROOT") and os.name == "posix",
+    @unittest.skipUnless(os.environ.get("AIXAND_TEST_CONDUCTOR_ROOT"),
                          "Set AIXAND_TEST_CONDUCTOR_ROOT to the built Conductor checkout")
     async def test_conductor_adopts_legacy_suite_assignment_with_its_recorded_parent(self):
         sys.path.insert(0, str(BRIDGE.parents[2] / "mcps/orchestration/tests"))
@@ -1387,7 +1418,7 @@ class SuiteSdkChatRoutes(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.launches), count)
         self.assertFalse((self.root / "different-state").exists())
 
-    @unittest.skipUnless(os.environ.get("AIXAND_TEST_CONDUCTOR_ROOT") and os.name == "posix",
+    @unittest.skipUnless(os.environ.get("AIXAND_TEST_CONDUCTOR_ROOT"),
                          "Set AIXAND_TEST_CONDUCTOR_ROOT to the built Conductor checkout")
     async def test_conductor_cutover_and_rollback_preserve_existing_chat_and_pending_operations(self):
         import sqlite3
@@ -1520,7 +1551,7 @@ class SuiteSdkChatRoutes(unittest.IsolatedAsyncioTestCase):
                     ("suite:chat-interrupt:conductor-interrupt", "completed"),
                 ])
 
-    @unittest.skipUnless(os.environ.get("AIXAND_TEST_CONDUCTOR_ROOT") and os.name == "posix",
+    @unittest.skipUnless(os.environ.get("AIXAND_TEST_CONDUCTOR_ROOT"),
                          "Set AIXAND_TEST_CONDUCTOR_ROOT to the built Conductor checkout")
     async def test_conductor_returns_one_carrier_report_notification_to_the_exact_suite_parent(self):
         from application.services import conductor_conversation
@@ -1696,7 +1727,7 @@ class SuiteSdkChatRoutes(unittest.IsolatedAsyncioTestCase):
         view = await self.chats.execute("chat-open", {"chatId": question["childConversationId"]})
         self.assertEqual(len(view["requests"]), 1)
 
-    @unittest.skipUnless(os.environ.get("AIXAND_TEST_CONDUCTOR_ROOT") and os.name == "posix",
+    @unittest.skipUnless(os.environ.get("AIXAND_TEST_CONDUCTOR_ROOT"),
                          "Set AIXAND_TEST_CONDUCTOR_ROOT to the built Conductor checkout")
     async def test_conductor_resumes_opted_in_parent_delivery_after_suite_restart(self):
         import sqlite3

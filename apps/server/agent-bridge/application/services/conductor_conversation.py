@@ -1,10 +1,12 @@
 """Conductor dispatch for Suite project and retained Chat operations."""
 
 import asyncio
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
+from secrets import compare_digest, token_hex
 import socket
 from uuid import UUID, uuid4
 
@@ -73,7 +75,10 @@ def launch_resources(payload, environment):
 
 
 async def serve_receipt(connection, dispatch, *, multiple=False):
-    reader, writer = await asyncio.open_connection(sock=connection, limit=MAX_REPLY)
+    if isinstance(connection, tuple):
+        reader, writer = connection
+    else:
+        reader, writer = await asyncio.open_connection(sock=connection, limit=MAX_REPLY)
     try:
         while line := await reader.readline():
             try:
@@ -87,6 +92,56 @@ async def serve_receipt(connection, dispatch, *, multiple=False):
     finally:
         writer.close()
         await writer.wait_closed()
+
+
+@asynccontextmanager
+async def loopback_relay(dispatch, *, multiple):
+    """Give one child a short-lived capability to its parent's scoped owner."""
+    token = token_hex(32)
+    expected = token.encode("ascii") + b"\n"
+    connections = set()
+    accepted = False
+
+    async def authenticate(reader, writer):
+        nonlocal accepted
+        try:
+            async with asyncio.timeout(5):
+                supplied = await reader.readexactly(len(expected))
+            if accepted or not compare_digest(supplied, expected):
+                return
+            accepted = True
+            server.close()
+            await serve_receipt((reader, writer), dispatch, multiple=multiple)
+        except (TimeoutError, OSError, ValueError, asyncio.IncompleteReadError):
+            pass
+        finally:
+            writer.close()
+            with suppress(OSError):
+                await writer.wait_closed()
+
+    def finished(task):
+        connections.discard(task)
+        if not task.cancelled():
+            task.exception()
+
+    def connected(reader, writer):
+        if len(connections) >= 8:
+            writer.close()
+            return
+        task = asyncio.create_task(authenticate(reader, writer))
+        connections.add(task)
+        task.add_done_callback(finished)
+
+    server = await asyncio.start_server(connected, "127.0.0.1", 0, limit=MAX_REPLY)
+    try:
+        yield f"loopback:{server.sockets[0].getsockname()[1]}:{token}"
+    finally:
+        server.close()
+        tasks = tuple(connections)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await server.wait_closed()
 
 
 async def remote_request(remote, target, request):
@@ -495,59 +550,66 @@ async def run_cli(action, payload, environment, mutation, dispatch, fd_name, *, 
     cli = Path(configured)
     if not cli.is_absolute() or not cli.is_file():
         raise ConversationError("unavailable", "Configure an absolute path to the built Conductor CLI")
-    relay = child = None
-    child_options = {}
-    if dispatch:
-        relay, child = socket.socketpair()
-        environment[fd_name] = str(child.fileno())
-        child_options["pass_fds"] = (child.fileno(),)
+    environment.pop(fd_name, None)
+    async with AsyncExitStack() as lifetime:
+        relay = child = None
+        child_options = {}
+        if dispatch:
+            if os.name == "nt":
+                environment[fd_name] = await lifetime.enter_async_context(
+                    loopback_relay(dispatch, multiple=multiple)
+                )
+            else:
+                relay, child = socket.socketpair()
+                environment[fd_name] = str(child.fileno())
+                child_options["pass_fds"] = (child.fileno(),)
 
-    try:
-        process = await asyncio.create_subprocess_exec(
-            os.environ.get("SUITE_CONDUCTOR_NODE", "node"),
-            str(cli),
-            action,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            env=environment,
-            **child_options,
-        )
-    except (OSError, asyncio.CancelledError) as error:
+        try:
+            process = await asyncio.create_subprocess_exec(
+                os.environ.get("SUITE_CONDUCTOR_NODE", "node"),
+                str(cli),
+                action,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                env=environment,
+                **child_options,
+            )
+        except (OSError, asyncio.CancelledError) as error:
+            if relay is not None:
+                relay.close()
+            if isinstance(error, asyncio.CancelledError):
+                raise
+            raise ConversationError("unavailable", "Could not start the Conductor client") from None
+        finally:
+            if child is not None:
+                child.close()
+        relay_task = None
         if relay is not None:
-            relay.close()
-        if isinstance(error, asyncio.CancelledError):
-            raise
-        raise ConversationError("unavailable", "Could not start the Conductor client") from None
-    finally:
-        if child is not None:
-            child.close()
-    relay_task = None
-    if relay is not None:
-        relay_task = asyncio.create_task(
-            serve_receipt(relay, dispatch, multiple=True) if multiple else serve_receipt(relay, dispatch)
-        )
-    try:
-        async with asyncio.timeout(85):
-            stdout, stderr = await process.communicate(json.dumps(payload).encode("utf-8"))
-    except (TimeoutError, asyncio.CancelledError) as error:
-        if process.returncode is None:
-            try:
-                process.kill()
-            except ProcessLookupError:
-                pass
-        await process.wait()
-        if isinstance(error, asyncio.CancelledError):
-            raise
-        raise ConversationError(
-            "timeout", "Conductor did not return in time. Inspect the original operation.",
-            uncertain=mutation,
-        ) from None
-    finally:
-        if relay_task is not None:
-            relay_task.cancel()
-            await asyncio.gather(relay_task, return_exceptions=True)
-            relay.close()
+            relay_task = asyncio.create_task(
+                serve_receipt(relay, dispatch, multiple=True) if multiple else serve_receipt(relay, dispatch)
+            )
+        try:
+            async with asyncio.timeout(85):
+                stdout, stderr = await process.communicate(json.dumps(payload).encode("utf-8"))
+        except (TimeoutError, asyncio.CancelledError) as error:
+            if process.returncode is None:
+                try:
+                    process.kill()
+                except ProcessLookupError:
+                    pass
+            await process.wait()
+            if isinstance(error, asyncio.CancelledError):
+                raise
+            raise ConversationError(
+                "timeout", "Conductor did not return in time. Inspect the original operation.",
+                uncertain=mutation,
+            ) from None
+        finally:
+            if relay_task is not None:
+                relay_task.cancel()
+                await asyncio.gather(relay_task, return_exceptions=True)
+                relay.close()
 
     try:
         if max(len(stdout), len(stderr)) > MAX_REPLY:

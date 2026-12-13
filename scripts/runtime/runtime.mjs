@@ -195,7 +195,8 @@ export function configuration(root = runtimeRoot, input = process.env) {
   const conductorRoot = conductorManaged ? managedTools?.conductorRoot : join(root, 'conductor')
   const conductor = conductorRoot && join(conductorRoot, 'packages/orchestration')
   const conversationCli = conductor && join(conductor, 'conversation/dist/cli.js')
-  if (!windows && conversationCli && existsSync(conversationCli)) {
+  const windowsRelay = conductorRoot && join(conductorRoot, 'packages/integrations/manager-suite/dist/suite-relay.js')
+  if (conversationCli && existsSync(conversationCli) && (!windows || windowsRelay && existsSync(windowsRelay))) {
     Object.assign(env, {
       SUITE_CONDUCTOR_CHAT_ROUTE: '1',
       SUITE_CONDUCTOR_NODE: nodePath(root),
