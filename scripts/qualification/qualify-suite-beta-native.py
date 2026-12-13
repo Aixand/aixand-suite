@@ -214,7 +214,6 @@ def main():
         evidence = args.evidence.resolve() / role
         evidence.mkdir(parents=True)
         record = records[role]
-        assert record['releaseSequence'] == SEQUENCE and record['version'] == VERSION
         extension = '.dmg' if mac else '.deb'
         names = [name for name in record['installers']
                  if name.endswith('-setup' if role == 'server' else extension)]

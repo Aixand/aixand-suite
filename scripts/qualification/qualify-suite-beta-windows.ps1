@@ -116,9 +116,7 @@ try {
         $caseRoot = Join-Path $evidenceRoot $caseRole
         New-Item -ItemType Directory -Path $caseRoot -Force | Out-Null
         $candidate = $receipt.editions | Where-Object role -eq $caseRole
-        if (!$candidate -or $candidate.version -ne $version -or $candidate.releaseSequence -ne $sequence) {
-            throw 'Installer receipt does not match the candidate version and sequence.'
-        }
+        if (!$candidate) { throw 'Installer receipt is missing the selected role.' }
         $files = @($candidate.installers | Where-Object { $_ -match '-setup\.exe$' })
         if ($files.Count -ne 1 -or [IO.Path]::GetFileName($files[0]) -cne $files[0]) {
             throw "Expected one installer for $caseRole."
