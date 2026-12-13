@@ -71,7 +71,7 @@ fn temporary() -> Result<Temporary, Box<dyn std::error::Error>> {
 fn run() -> Result<i32, Box<dyn std::error::Error>> {
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
     if arguments.len() == 1 && arguments[0] == "--version" {
-        println!("0.1.0-beta");
+        println!("{}", option_env!("AIXAND_SERVER_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")));
         return Ok(0);
     }
     if arguments.len() == 1 && arguments[0] == "--help" {

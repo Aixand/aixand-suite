@@ -33,7 +33,7 @@ dependencies = [
 
 [[package]]
 name = "aixand-desktop"
-version = "0.1.0-beta"
+version = "0.2.0-beta.1"
 dependencies = [
  "aixand-client-transport",
  "aixand-native-updater",

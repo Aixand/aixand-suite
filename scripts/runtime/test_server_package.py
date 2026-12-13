@@ -41,6 +41,7 @@ class ServerPackageTests(unittest.TestCase):
                     installer = build_installer(runtime, output, root)
                 calls = [call.args[0] for call in run.call_args_list]
                 self.assertEqual(calls[0][:3], ['cargo', 'build', '--locked'])
+                self.assertEqual(run.call_args_list[0].kwargs['env']['AIXAND_SERVER_VERSION'], version)
                 if system == 'windows':
                     self.assertEqual(len(calls), 2)
                     self.assertEqual(calls[1][-2:], [str(installer), version])
@@ -115,9 +116,12 @@ class ServerPackageTests(unittest.TestCase):
             node.chmod(0o755)
             (runtime / "server-installer.mjs").write_text("fixture")
             (runtime / "restore-links.mjs").write_text("fixture")
-            (runtime / "manifest.json").write_text(json.dumps({"platform": "fixture", "architecture": "native"}))
+            version = "4.7.2-beta.3"
+            (runtime / "manifest.json").write_text(json.dumps({
+                "platform": "fixture", "architecture": "native", "version": version}))
             output = base / "output"; output.mkdir()
             installer = build_installer(runtime, output, SUITE)
+            self.assertEqual(subprocess.check_output([installer, "--version"], text=True, timeout=30).strip(), version)
             env = {**os.environ, "TMPDIR": str(base / "scratch")}; Path(env["TMPDIR"]).mkdir()
             result = subprocess.run([installer, "install", "--directory", "space path; literal $()"], env=env, text=True, capture_output=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)

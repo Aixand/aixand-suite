@@ -33,7 +33,8 @@ def build_installer(runtime, output, suite, *, native=None):
             stream.add(runtime, arcname="runtime")
         with archive.open('rb') as stream:
             digest = hashlib.file_digest(stream, 'sha256').hexdigest()
-        environment = {**os.environ, 'AIXAND_SERVER_PAYLOAD': str(archive.resolve()), 'AIXAND_SERVER_PAYLOAD_SHA256': digest}
+        environment = {**os.environ, 'AIXAND_SERVER_PAYLOAD': str(archive.resolve()),
+                       'AIXAND_SERVER_PAYLOAD_SHA256': digest, 'AIXAND_SERVER_VERSION': manifest['version']}
         if os.name == 'nt':
             # The single-file bootstrap runs before its DLL payload is unpacked.
             # Link the Microsoft CRT into it so a clean Windows installation
