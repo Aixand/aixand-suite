@@ -56,6 +56,9 @@ class BuildInputTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'version or target'):
                 stage_managed(root, root / 'rejected', '0.1.0-alpha.2')
             self.assertEqual(list((root / 'rejected').iterdir()), [])
+            with self.assertRaisesRegex(ValueError, 'requires installable managed Connect downloads'):
+                stage_managed(root, root / 'missing-installer', '0.1.0-alpha.3', require_installers=True)
+            self.assertEqual(list((root / 'missing-installer').iterdir()), [])
 
     def test_container_receives_client_release_identity_and_only_public_config(self):
         packaging = module('suite_linux', 'scripts/package-linux.py')

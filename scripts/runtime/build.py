@@ -53,11 +53,6 @@ def finish(args, manifest):
     if not (RUNTIME/'scripts/release').exists():
         copy(SUITE/'scripts/release', RUNTIME/'scripts/release')
     run(sys.executable, SUITE/'services/connect/build_companion.py', RUNTIME/'connect/companion.pyz')
-    if managed_connect := os.environ.get('AIXAND_MANAGED_CONNECT_BUNDLES'):
-        sys.path.insert(0, str(SUITE / 'scripts/release'))
-        from components import inventory as release_inventory
-        from connect_payload import stage_runtime
-        stage_runtime(managed_connect, RUNTIME, release_inventory(SUITE)['connect']['version'])
     target = ('macos-' if sys.platform == 'darwin' else 'linux-') + ('arm64' if platform.machine() in ('arm64', 'aarch64') else 'x86_64') + ('' if sys.platform == 'darwin' else '-gnu')
     run(sys.executable, SUITE/'scripts/release/baseline.py', SUITE, RUNTIME, manifest['role'], target)
     component_versions = json.loads(run(sys.executable, SUITE/'scripts/release/components.py', 'list', capture=True))
