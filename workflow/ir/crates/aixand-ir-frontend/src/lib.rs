@@ -788,6 +788,23 @@ pub fn compile_python(
     catalogs: &CatalogRegistry,
     mappings: &MappingRegistry,
 ) -> Result<Workflow> {
+    compile_python_with_source_map(source, filename, catalogs, mappings)
+        .map(|compiled| compiled.workflow)
+}
+
+pub struct CompiledPython {
+    pub workflow: Workflow,
+    /// IR JSON Pointers paired with one-based source spans. The root is `""`.
+    pub source_map: Named<SourceSpan>,
+}
+
+/// Compile and retain the source locations used to report compiler diagnostics.
+pub fn compile_python_with_source_map(
+    source: &str,
+    filename: &str,
+    catalogs: &CatalogRegistry,
+    mappings: &MappingRegistry,
+) -> Result<CompiledPython> {
     Python::attach(|py| {
         let source_info = Source::new(filename, source);
         let ast = py
@@ -949,6 +966,9 @@ pub fn compile_python(
             ));
         }
         lower.validate()?;
-        Ok(lower.workflow)
+        Ok(CompiledPython {
+            workflow: lower.workflow,
+            source_map: lower.locations,
+        })
     })
 }

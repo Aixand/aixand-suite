@@ -39,6 +39,8 @@ Inspect `result.passed` and `issues`. Failed verification is application data. T
 
 Read [Rust embedding](docs/lifecycles/execution.md#rust-embedding).
 
+Use the [workflow authoring API](docs/authoring.md) for catalog discovery, validation, typed references, examples, and restricted Python compilation.
+
 ## Existing SDK integration
 
 Read [Existing SDK integration](docs/integrations/sdk.md#sdk-environment-and-first-run).

@@ -24,11 +24,10 @@ def source_ignore(directory, names):
 
 def snapshot(destination, *, local_sources=False):
     """Only build inputs: no application homes, credentials, or live databases."""
+    subprocess.run([sys.executable, '-B', ROOT / 'scripts/verify-workflow-ir.py', '--runner'], cwd=ROOT, check=True)
     trees = {
         'undercurrent': ['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'undercurrent-package.json', 'crates', 'vendor', 'schemas', 'python', 'LICENSE', 'licenses'],
-        'aixand-suite': ['workflow/runner', 'mcps/orchestration', 'scripts/runtime', 'scripts/package-linux.py', 'scripts/package-windows.py', 'scripts/export-windows.py', 'build-windows.ps1', 'apps/web/docs/desktop.md', 'workflow/ir/Cargo.toml', 'workflow/ir/Cargo.lock', 'workflow/ir/crates', 'workflow/ir/LICENSE',
-            'workflow/ir/examples/branching/workflow.json', 'workflow/ir/examples/branching/generated.json',
-            'workflow/ir/examples/python/managed_codex_two_turns.json', 'workflow/ir/examples/real-agent/workflow.json',
+        'aixand-suite': ['workflow/runner', 'workflow/ir', 'workflow/IR_SOURCE.md', 'workflow/RUNNER_SOURCE.md', 'scripts/verify-workflow-ir.py', 'mcps/orchestration', 'scripts/runtime', 'scripts/package-linux.py', 'scripts/package-windows.py', 'scripts/export-windows.py', 'build-windows.ps1', 'apps/web/docs/desktop.md',
             'sdks/python/pyproject.toml', 'sdks/python/src', 'sdks/python/README.md',
             'services/connect/pyproject.toml', 'services/connect/aixand_connect', 'services/connect/build_companion.py',
             'services/vox/pyproject.toml', 'services/vox/src', 'services/vox/README.md',
@@ -106,6 +105,9 @@ def main():
     parser.add_argument('--package', choices=['desktop', 'client', 'server', 'both', 'all'], default='all')
     parser.add_argument('--local-sources', action='store_true', help='Explicitly use the sibling Undercurrent source for native platform adapters')
     parser.add_argument('--product-releases', type=Path, help='Qualified native product kit; otherwise build products from the snapshot')
+    parser.add_argument('--conductor-runtime', type=Path, help='Built Conductor workspace with locked production dependencies')
+    parser.add_argument('--conductor-product', type=Path, help='Qualified Conductor product handoff')
+    parser.add_argument('--managed-connect-archives', type=Path, help='Reviewed managed Connect archives and SHA256SUMS')
     parser.add_argument('--skip-image-build', action='store_true', help='Reuse the existing aixand-linux-builder:0.1 image')
     args = parser.parse_args()
     if not shutil.which(args.engine):
@@ -129,6 +131,25 @@ def main():
         if product_input.exists():
             shutil.rmtree(product_input)
         shutil.copytree(args.product_releases.resolve(), product_input)
+    optional_inputs = {
+        '--conductor-runtime': args.conductor_runtime,
+        '--conductor-product': args.conductor_product,
+        '--managed-connect-archives': args.managed_connect_archives,
+    }
+    input_arguments = []
+    for flag, directory in optional_inputs.items():
+        if directory is None:
+            continue
+        if args.package == 'client':
+            parser.error(f'{flag} is a Server or Desktop runtime input')
+        name = flag.removeprefix('--')
+        # Snapshot only the selected build input. The container does not have
+        # access to the directory that supplied it.
+        staged = output / 'inputs' / name
+        if staged.exists():
+            shutil.rmtree(staged)
+        shutil.copytree(directory.resolve(strict=True), staged, symlinks=True)
+        input_arguments += [flag, f'/build/inputs/{name}']
     image = 'localhost/aixand-linux-builder:0.1'
     if not args.skip_image_build:
         subprocess.run([args.engine, 'build', '-t', image, '-f', str(ROOT/'scripts/runtime/Containerfile'), str(ROOT/'scripts/runtime')], check=True)
@@ -145,6 +166,7 @@ def main():
     command += ['--package', args.package]
     if args.product_releases:
         command += ['--product-releases', '/build/product-input']
+    command += input_arguments
     try:
         subprocess.run(command, check=True)
     finally:

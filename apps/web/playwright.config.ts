@@ -11,6 +11,7 @@ const apiPort = testPort(process.env.AIXAND_TEST_API_PORT, 3199)
 const webPort = testPort(process.env.AIXAND_TEST_WEB_PORT, 5191)
 const origin = `http://127.0.0.1:${webPort}`
 const api = `http://127.0.0.1:${apiPort}`
+const workflowBridge = process.env.AIXAND_TEST_WORKFLOW_BRIDGE
 
 export default defineConfig({
   testDir: './tests',
@@ -24,17 +25,16 @@ export default defineConfig({
   },
   webServer: [
     {
-      command:
-        'cargo build --locked --manifest-path ../server/workflow-bridge/Cargo.toml --target-dir ../../workflow/ir/target && node scripts/start-test-server.mjs',
+      command: workflowBridge
+        ? 'node scripts/start-test-server.mjs'
+        : 'cargo build --locked --manifest-path ../server/workflow-bridge/Cargo.toml --target-dir ../../workflow/ir/target && node scripts/start-test-server.mjs',
       url: `${api}/api/health`,
       timeout: 180_000,
       env: {
         HOST: '127.0.0.1',
         PORT: apiPort,
         CORS_ORIGINS: origin,
-        WORKFLOW_BRIDGE_PATH: resolve(
-          '../../workflow/ir/target/debug/aixand-workflow-bridge',
-        ),
+        WORKFLOW_BRIDGE_PATH: resolve(workflowBridge ?? '../../workflow/ir/target/debug/aixand-workflow-bridge'),
         WORKFLOW_SDK_CONFIG: '',
         WORKFLOW_CATALOG_PATHS: '',
         WORKFLOW_PYTHON_BIN: '',

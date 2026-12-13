@@ -1,9 +1,10 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Button } from 'bbb-design'
 import { LiteralEditor } from './Fields'
 import type { Failure, Json, RunEvent, Workflow } from './ir'
 import { defaultValue, ordinary, without } from './ir'
 import type { WorkflowConnection } from './client'
+import { useEditorJob } from './useEditorJob'
 export function RunPanel({
   workflow,
   source,
@@ -18,36 +19,44 @@ export function RunPanel({
   onRunning: (running: boolean) => void
 }) {
   const [inputs, setInputs] = useState<Record<string, Json>>({})
-  const [events, setEvents] = useState<RunEvent[]>([])
-  const [outputs, setOutputs] = useState<Record<string, Json> | null>(null)
-  const [failure, setFailure] = useState<Failure | null>(null)
-  const [running, setRunning] = useState(false)
-  const [executedSource, setExecutedSource] = useState('')
+  const [legacyEvents, setEvents] = useState<RunEvent[]>([])
+  const [legacyOutputs, setOutputs] = useState<Record<string, Json> | null>(null)
+  const [legacyFailure, setFailure] = useState<Failure | null>(null)
+  const [legacyRunning, setRunning] = useState(false)
+  const [legacySource, setExecutedSource] = useState('')
+  const durable = client?.durableRuns === true
+  const job = useEditorJob(durable)
+  const { events, outputs, failure, running, executedSource } = durable ? job : {
+    events: legacyEvents, outputs: legacyOutputs, failure: legacyFailure,
+    running: legacyRunning, executedSource: legacySource,
+  }
+  useEffect(() => onRunning(running), [onRunning, running])
   const start = () => {
     if (!client) return
+    const supplied = Object.fromEntries(
+      Object.entries(inputs).filter(([name]) => name in workflow.inputs)
+    )
+    if (durable) {
+      job.start(source, supplied)
+      return
+    }
     setEvents([])
     setOutputs(null)
     setFailure(null)
     setRunning(true)
     setExecutedSource(source)
-    onRunning(true)
     try {
-      const supplied = Object.fromEntries(
-        Object.entries(inputs).filter(([name]) => name in workflow.inputs)
-      )
       client.run(source, supplied, (message) => {
         if (message.event) setEvents((events) => [...events, message.event!])
         if (message.outputs !== undefined || message.failure) {
           setOutputs(message.outputs ?? null)
           setFailure(message.failure ?? null)
           setRunning(false)
-          onRunning(false)
         }
       })
     } catch (error) {
       setFailure({ code: 'connection', message: (error as Error).message })
       setRunning(false)
-      onRunning(false)
     }
   }
   return (
@@ -57,10 +66,16 @@ export function RunPanel({
           <h2>Run workflow</h2>
           <p>Execute the validated document using the connected runtime.</p>
         </div>
-        <Button disabled={!valid || !client || running} onPress={start}>
+        <Button disabled={!valid || !client || running || (durable && !job.connected)} onPress={start}>
           Run Workflow
         </Button>
       </div>
+      {durable && job.retryable && (
+        <p>
+          The last submission has no confirmed job.{' '}
+          <Button variant="secondary" disabled={!job.connected} onPress={job.retry}>Retry submission</Button>
+        </p>
+      )}
       <fieldset disabled={running} className="wf-fieldset">
         {Object.entries(workflow.inputs).map(([name, input]) => (
           <div key={name} className="wf-property">
@@ -112,7 +127,12 @@ export function RunPanel({
       {running && (
         <Button
           variant="secondary"
+          disabled={durable && !job.connected}
           onPress={() => {
+            if (durable) {
+              void job.cancel()
+              return
+            }
             void client
               ?.request('cancel')
               .catch((error) =>

@@ -793,6 +793,25 @@ test('Home reviews approvals and acknowledges a message only after the explicit 
   await expect(needs(page)).not.toContainText('Review report 42')
 })
 
+test('Home opens supervision for the selected project', async ({ page }) => {
+  const project: Monitor = { id: chatId(53), title: 'Review Studio release', instruction: 'Review the release.', instructionRevision: 1,
+    generation: 1, state: 'waiting', progress: 'Waiting for the audit.', memory: '', evidence: [], permissionMode: 'read-only',
+    limits: { maxEvaluations: 100, maxActionsPerEvaluation: 30 }, evaluations: 1, createdAt: now, updatedAt: now, revision: 1,
+    assignment: { kind: 'project', id: 'studio' }, projectId: 'studio', url: `#/chat/supervision/${chatId(53)}` }
+  await services(page, { monitors: [project,
+    { ...project, id: chatId(54), title: 'Studio audit group', assignment: { kind: 'group', id: 'audit' } },
+    { ...project, id: chatId(55), title: 'Review another project', projectId: 'elsewhere', assignment: { kind: 'project', id: 'elsewhere' } },
+  ] })
+  await page.goto('/#/home')
+  await settled(page)
+  await page.getByRole('button', { name: 'Open supervision for Studio' }).click()
+  const supervision = page.getByRole('dialog', { name: 'Studio' })
+  await expect(supervision.getByRole('link', { name: 'Review Studio release' })).toHaveAttribute('href', project.url)
+  await expect(supervision.getByRole('link', { name: 'Studio audit group' })).toBeVisible()
+  await expect(supervision.getByRole('link', { name: 'Review another project' })).toHaveCount(0)
+  await expect(supervision).toContainText('Waiting for the audit.')
+})
+
 test('Home filters workspace tabs and browses project files without leaving the page', async ({ page }) => {
   const mock = await services(page)
   await page.goto('/#/home')

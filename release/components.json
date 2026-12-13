@@ -193,6 +193,12 @@
       ],
       "check": [
         [
+          "{python}",
+          "-B",
+          "scripts/verify-workflow-ir.py",
+          "--runner"
+        ],
+        [
           "cargo",
           "test",
           "--locked",
@@ -201,6 +207,12 @@
         ]
       ],
       "build": [
+        [
+          "{python}",
+          "-B",
+          "scripts/verify-workflow-ir.py",
+          "--runner"
+        ],
         [
           "cargo",
           "build",
@@ -220,6 +232,11 @@
       "dependencies": [],
       "check": [
         [
+          "{python}",
+          "-B",
+          "scripts/verify-workflow-ir.py"
+        ],
+        [
           "cargo",
           "test",
           "--locked",
@@ -228,6 +245,11 @@
         ]
       ],
       "build": [
+        [
+          "{python}",
+          "-B",
+          "scripts/verify-workflow-ir.py"
+        ],
         [
           "cargo",
           "build",
@@ -249,6 +271,12 @@
         [
           "{python}",
           "-B",
+          "scripts/verify-workflow-ir.py",
+          "--runner"
+        ],
+        [
+          "{python}",
+          "-B",
           "-m",
           "compileall",
           "-q",
@@ -256,6 +284,12 @@
         ]
       ],
       "build": [
+        [
+          "{python}",
+          "-B",
+          "scripts/verify-workflow-ir.py",
+          "--runner"
+        ],
         [
           "uv",
           "build",

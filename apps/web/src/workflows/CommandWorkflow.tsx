@@ -19,7 +19,7 @@ export function CommandWorkflow({ workflow, agents, onOpen, onError }: { workflo
         const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('aixand:workflow:' + workflow.id)))
         const hex = Array.from(bytes.slice(0, 16), byte => byte.toString(16).padStart(2, '0')).join('')
         const id = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20)}`
-        const list = await agents.request<{ workflows: { id: string; revision: number }[] }>('command-workflows')
+        const list = await agents.request<{ workflows: { id: string; revision: number }[] }>('command-workflows', { workflowId: id })
         const previous = list.workflows.find(row => row.id === id)
         const compiled = compileCanvas(workflow.draft, 'command-' + workflow.id)
         pending.current = { key: randomUUID(), args: { title: workflow.draft.name, workflow: compiled.workflow,

@@ -1,6 +1,7 @@
 """Freeze explicit MCP definitions using public MCP Manager APIs."""
 
 import copy
+import hashlib
 from pathlib import Path
 import sys
 import tempfile
@@ -74,3 +75,31 @@ class McpResourceCaptureTests(unittest.TestCase):
         changed["mcp"][0]["store"] = "relative/library"
         with self.assertRaises(OrchestrationError):
             ResourceCapture().capture(changed, cwd=str(self.root))
+
+
+@unittest.skipUnless(available("conversations"), "Install Conversation Manager")
+class SkillResourceCaptureTests(unittest.TestCase):
+    def test_capture_pins_and_verifies_the_immutable_export(self):
+        from conversation_manager import ConversationError
+        from conversation_manager.models import digest
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "fixture-skill"
+            root.mkdir()
+            data = b"# Fixture skill\n"
+            source = root / "SKILL.md"
+            source.write_bytes(data)
+            manifest = {
+                "name": root.name, "directories": [],
+                "files": [{"path": "SKILL.md", "size": len(data),
+                           "digest": "sha256:" + hashlib.sha256(data).hexdigest(),
+                           "executable": False}],
+            }
+            skill = {"name": root.name, "export": str(root), "digest": digest(manifest), "manifest": manifest}
+            snapshot = ResourceCapture().capture({"skills": [skill]})
+            self.assertTrue(pinned(snapshot))
+            self.assertEqual(snapshot["settings"]["skills"], [skill])
+            self.assertEqual(snapshot["sources"][0]["digest"], skill["digest"])
+            source.write_text("Changed content", encoding="utf-8")
+            with self.assertRaisesRegex(ConversationError, "missing or corrupt"):
+                ResourceCapture().capture({"skills": [skill]})

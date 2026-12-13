@@ -131,6 +131,37 @@ impl JobState {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobControlAction {
+    Hold,
+    Release,
+    Cancel,
+    Resume,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JobControl {
+    pub operation_id: String,
+    pub job_id: String,
+    pub submission_key: String,
+    pub action: JobControlAction,
+    #[serde(default)]
+    pub expected_attempt_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct JobControlReceipt {
+    pub control: JobControl,
+    pub state: JobState,
+    pub attempt_id: Option<String>,
+    pub held: bool,
+    pub cancel_requested: bool,
+    pub status_sequence: i64,
+    pub error: Option<Value>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Job {
     pub sequence: i64,
@@ -208,6 +239,18 @@ pub enum Request {
         #[serde(default = "page_size")]
         limit: usize,
     },
+    HumanWaits {
+        id: String,
+        #[serde(default)]
+        after: i64,
+        #[serde(default = "page_size")]
+        limit: usize,
+    },
+    AnswerHumanWait {
+        id: String,
+        wait_id: String,
+        answer: crate::human::WaitAnswer,
+    },
     Cancel {
         id: String,
     },
@@ -216,6 +259,12 @@ pub enum Request {
     },
     Resume {
         id: String,
+    },
+    JobControl {
+        control: JobControl,
+    },
+    JobControlReceipt {
+        control: JobControl,
     },
     Plan {
         id: String,

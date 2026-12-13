@@ -1,17 +1,20 @@
 # Composition and authority
 
-The six-crate workspace separates portable contracts from implementations. A catalog can validate an invocation without granting authority to run it. Host code selects bindings and runtime configuration; workflow text never selects arbitrary executable modules.
+The workspace separates portable contracts, authoring, and execution. A catalog can validate an invocation without granting authority to run it. Host code selects bindings and runtime configuration; workflow text never selects arbitrary executable modules.
 
 ```mermaid
 flowchart TD
   accTitle: Crate dependency and authority boundaries
-  accDescr: Core supplies portable contracts to the executor and frontend. Verifier and SDK adapter implement bindings. CLI composes catalogs and bindings. SDK configuration belongs to the host, outside portable records.
+  accDescr: Core supplies contracts to the executor, frontend, and authoring service. Authoring uses the frontend for compilation. Verifier and SDK adapter implement execution bindings.
   Core[aixand-ir] --> Executor[aixand-ir-runner]
   Core --> Frontend[aixand-ir-frontend]
+  Core --> Authoring[aixand-ir-authoring]
+  Frontend --> Authoring
   Executor --> Verifier[aixand-ir-verifier]
   Executor --> Adapter[aixand-ir-aixand]
   Executor --> CLI[aixand-ir-cli]
   Frontend --> CLI
+  Authoring --> CLI
   Verifier --> CLI
   Adapter --> CLI
   Config[Trusted host configuration] --> Adapter
@@ -28,6 +31,7 @@ Arrows show foundations feeding consumers, not runtime call order.
 | Verifier | Data-only document checks through the public `Binding` trait | [lib.rs](../../crates/aixand-ir-verifier/src/lib.rs) |
 | SDK adapter | Native SDK object retention, asyncio dispatch and selected snapshots | [lib.rs](../../crates/aixand-ir-aixand/src/lib.rs) |
 | Frontend | Restricted AST compilation and frontend-only API mappings | [lib.rs](../../crates/aixand-ir-frontend/src/lib.rs) |
+| Authoring | Versioned catalog discovery, validation, visible references, examples, and compilation | [Authoring API](../authoring.md) |
 | CLI | File I/O, command selection, catalog composition, optional SDK/frontend features | [main.rs](../../crates/aixand-ir-cli/src/main.rs) |
 | Separate Runner service | Durable submissions, graph revisions, persistence and recovery outside this component | [Runner README](../../../runner/README.md) |
 | SDKs and services | Agent readiness, receipt affinity, messaging journals and process supervision | [Suite Python SDK README](../../../../sdks/python/README.md) |

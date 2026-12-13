@@ -13,6 +13,7 @@ TERMINALS = [
             "cwd": DIRECTORY,
             "args": {"type": "array", "items": {"type": "string"}, "maxItems": 128},
             "model": S,
+            "concurrent": BOOL,
             "task_id": S,
         },
         ("provider", "profile", "cwd"),

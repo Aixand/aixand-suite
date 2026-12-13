@@ -22,6 +22,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+use crate::composition::{CHILD_PREFIX, Call, Composition, Iteration, Waiting};
 use crate::transport::{Listener, Stream};
 #[cfg(unix)]
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
@@ -114,9 +115,20 @@ impl Service {
 
     pub async fn handle(&self, request: Request) -> Result<Value> {
         match request {
-            Request::Health => Ok(
-                json!({"service":"runner","version":env!("CARGO_PKG_VERSION"),"protocol":1,"engine_digest":self.engine.fingerprint(),"workers":self.workers,"capabilities":self.engine.capabilities()}),
-            ),
+            Request::Health => {
+                let mut capabilities = self
+                    .engine
+                    .capabilities()
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default();
+                capabilities.insert("workflow_composition".into(), json!([1, 2, 3]));
+                capabilities.insert("workflow_human_wait".into(), json!([1]));
+                capabilities.insert("job_control_receipts".into(), json!([1]));
+                Ok(
+                    json!({"service":"runner","version":env!("CARGO_PKG_VERSION"),"protocol":1,"engine_digest":self.engine.fingerprint(),"workers":self.workers,"capabilities":capabilities}),
+                )
+            }
             Request::Submit { submission } => {
                 submission.validate_envelope()?;
                 let digest = submission.digest()?;
@@ -124,8 +136,13 @@ impl Service {
                 if let Some(job) = self.store.existing(&submission.key, &digest)? {
                     return Ok(json!({"job":job,"replayed":true}));
                 }
-                self.engine.preflight(&submission).await?;
-                let fingerprint = self.engine.submission_fingerprint(&submission).to_owned();
+                if submission.key.starts_with(CHILD_PREFIX) {
+                    return Err(Error::new(
+                        "request",
+                        "Subworkflow keys are assigned by Runner",
+                    ));
+                }
+                let fingerprint = self.prepare_submission(&submission, false).await?;
                 let (job, replayed) = self.store.submit(submission, &fingerprint)?;
                 self.wake.notify_one();
                 Ok(json!({"job":job,"replayed":replayed}))
@@ -133,13 +150,16 @@ impl Service {
             Request::List { after, limit } => Ok(json!({"jobs":self.store.list(after,limit)?})),
             Request::Inspect { id } => Ok(serde_json::to_value(self.store.get(&id)?)?),
             Request::Lookup { key } => Ok(serde_json::to_value(self.store.lookup(&key)?)?),
-            Request::Result { id } => {
-                let job = self.store.get(&id)?;
-                Ok(json!({"id":id,"state":job.state,"result":job.result,"error":job.error}))
-            }
+            Request::Result { id } => self.store.result(&id),
             Request::Events { id, after, limit } => {
                 Ok(serde_json::to_value(self.store.events(&id, after, limit)?)?)
             }
+            Request::HumanWaits { id, after, limit } => self.store.human_waits(&id, after, limit),
+            Request::AnswerHumanWait {
+                id,
+                wait_id,
+                answer,
+            } => self.store.answer_human_wait(&id, &wait_id, answer),
             Request::Cancel { id } => {
                 let resumable = self
                     .engine
@@ -158,9 +178,14 @@ impl Service {
                 Ok(serde_json::to_value(job)?)
             }
             Request::Resume { id } => {
-                if !self
-                    .engine
-                    .resumable(&self.store.effective_submission(&id)?)
+                let parked = {
+                    let c = self.store.connection()?;
+                    crate::composition::parked(&c, &id)?
+                };
+                if !parked
+                    && !self
+                        .engine
+                        .resumable(&self.store.effective_submission(&id)?)
                 {
                     return Err(Error::new(
                         "state",
@@ -170,6 +195,22 @@ impl Service {
                 let job = self.store.resume(&id)?;
                 self.wake.notify_one();
                 Ok(serde_json::to_value(job)?)
+            }
+            Request::JobControl { control } => {
+                let receipt = self
+                    .store
+                    .control_job(control, |submission| self.engine.resumable(submission))?;
+                if receipt.error.is_none() {
+                    if receipt.control.action == crate::JobControlAction::Cancel {
+                        self.signal_cancellation(&self.store.get(&receipt.control.job_id)?)?;
+                    } else {
+                        self.wake.notify_one();
+                    }
+                }
+                Ok(serde_json::to_value(receipt)?)
+            }
+            Request::JobControlReceipt { control } => {
+                Ok(serde_json::to_value(self.store.control_receipt(&control)?)?)
             }
             Request::Plan { id } => Ok(serde_json::to_value(self.store.plan(&id)?)?),
             Request::Amend {
@@ -315,8 +356,7 @@ impl Service {
                         }
                     }
                 }
-                self.engine.preflight_template(&target).await?;
-                let fingerprint = self.engine.submission_fingerprint(&target).to_owned();
+                let fingerprint = self.prepare_submission(&target, true).await?;
                 Ok(serde_json::to_value(self.store.register_continuation(
                     &id,
                     &key,
@@ -490,6 +530,9 @@ impl Service {
                     .dispatch_continuations(continuation_stop)
                     .await
             });
+            let compositions = worker_service.clone();
+            let composition_stop = worker_stop.clone();
+            pool.spawn(async move { compositions.dispatch_compositions(composition_stop).await });
             for _ in 0..worker_service.workers {
                 let service = worker_service.clone();
                 let stop = worker_stop.clone();
@@ -608,13 +651,13 @@ impl Service {
                         })?;
                         target.inputs[&name] = value.clone();
                     }
-                    if self.engine.submission_fingerprint(&target) != pinned {
+                    if self.submission_pin(&target)? != pinned {
                         return Err(Error::new(
                             "engine_changed",
                             "Continuation's pinned execution environment changed",
                         ));
                     }
-                    self.engine.preflight(&target).await?;
+                    self.prepare_submission(&target, false).await?;
                     Ok(target)
                 };
                 let outcome: Result<Submission> = tokio::select! { _=shutdown.cancelled()=>return Ok(()), result=prepare=>result };
@@ -639,6 +682,332 @@ impl Service {
         }
     }
 
+    fn execution_pin(&self, body: &Submission, composition: Option<u8>) -> Result<String> {
+        let pin = self.engine.submission_fingerprint(body);
+        if let Some(version) = composition {
+            digest(&json!({"composition":version,"engine":pin}))
+        } else {
+            Ok(pin.into())
+        }
+    }
+
+    fn submission_pin(&self, submission: &Submission) -> Result<String> {
+        if let Some(version) = Composition::version(&submission.workflow) {
+            let body = Composition::parse(&submission.workflow)?.body(submission)?;
+            self.execution_pin(&body, Some(version))
+        } else {
+            self.execution_pin(submission, None)
+        }
+    }
+
+    async fn prepare_submission(&self, input: &Submission, template: bool) -> Result<String> {
+        let version = Composition::version(&input.workflow);
+        let composition = version
+            .map(|_| Composition::parse(&input.workflow))
+            .transpose()?;
+        if let Some(composition) = &composition {
+            for body in composition.templates(input) {
+                self.engine.preflight_template(&body).await?;
+            }
+        }
+        let body = composition
+            .as_ref()
+            .map(|plan| plan.body(input))
+            .transpose()?;
+        let submission = body.as_ref().unwrap_or(input);
+        if template {
+            if composition.is_none() {
+                self.engine.preflight_template(submission).await?;
+            }
+        } else {
+            self.engine.preflight(submission).await?;
+        }
+        self.execution_pin(submission, version)
+    }
+
+    async fn dispatch_compositions(&self, shutdown: CancellationToken) -> Result<()> {
+        loop {
+            for id in self.store.waiting_compositions()? {
+                let state = self.store.waiting_composition(&id)?;
+                tokio::select! {
+                    _ = shutdown.cancelled() => return Ok(()),
+                    result = self.advance_composition(state) => result?,
+                }
+            }
+            tokio::select! {
+                _ = shutdown.cancelled() => return Ok(()),
+                _ = tokio::time::sleep(Duration::from_millis(100)) => {},
+            }
+        }
+    }
+
+    async fn advance_composition(&self, state: Waiting) -> Result<()> {
+        let parent = &state.parent;
+        let failure = |state, code: &str, message: &str| {
+            self.store.settle_composition(
+                &parent.id,
+                state,
+                None,
+                Some(json!({"code":code,"message":message})),
+            )
+        };
+        if parent.cancel_requested {
+            let mut pending = false;
+            let mut uncertain = false;
+            for id in self.store.stop_composition(&parent.id)? {
+                let child = self.store.get(&id)?;
+                if child.state.settled() {
+                    uncertain |= child.state == JobState::Uncertain;
+                    continue;
+                }
+                let child = self.store.cancel(&id, false)?;
+                self.signal_cancellation(&child)?;
+                pending |= !child.state.settled();
+                uncertain |= child.state == JobState::Uncertain;
+            }
+            if !pending {
+                if uncertain {
+                    return failure(
+                        JobState::Uncertain,
+                        "effect_uncertain",
+                        "Subworkflow cancellation remains unconfirmed",
+                    );
+                }
+                self.store
+                    .settle_composition(&parent.id, JobState::Cancelled, None, None)?;
+            }
+            return Ok(());
+        }
+
+        let composition = Composition::parse(&parent.submission.workflow)?;
+        let Some(call) = composition.calls().get(state.index) else {
+            let result = json!({"body":state.body,"calls":state.aliases});
+            if serde_json::to_vec(&result)?.len() > MAX_RESPONSE_BYTES / 2 {
+                return failure(
+                    JobState::Failed,
+                    "result_limit",
+                    "Workflow output exceeds 8 MiB",
+                );
+            }
+            return self.store.settle_composition(
+                &parent.id,
+                JobState::Completed,
+                Some(result),
+                None,
+            );
+        };
+        if let Some(request) = &call.approval {
+            use crate::human::WaitState;
+            match self.store.human_gate(&parent.id, &call.id, request)? {
+                WaitState::Pending | WaitState::Cancelled => return Ok(()),
+                WaitState::Approved => (),
+                WaitState::Rejected => {
+                    return failure(
+                        JobState::Failed,
+                        "human_rejected",
+                        "Workflow approval was rejected",
+                    );
+                }
+                WaitState::Expired => {
+                    return failure(
+                        JobState::Failed,
+                        "human_wait_expired",
+                        "Workflow approval expired",
+                    );
+                }
+            }
+        }
+        if let Some(iteration) = &call.iteration {
+            return self
+                .advance_iteration(&state, &composition, call, iteration)
+                .await;
+        }
+        let (key, child) = self
+            .store
+            .reserve_composition_call(&parent.id, &call.id, None)?;
+        if let Some(id) = child {
+            let child = self.store.get(&id)?;
+            return match child.state {
+                JobState::Queued | JobState::Running => Ok(()),
+                JobState::Uncertain => failure(JobState::Uncertain, "subworkflow_uncertain", &id),
+                JobState::Blocked => failure(JobState::Blocked, "subworkflow_blocked", &id),
+                JobState::Failed | JobState::Cancelled => {
+                    failure(JobState::Failed, "subworkflow_failed", &id)
+                }
+                JobState::Completed => match call.publish(&child) {
+                    Ok(outputs) => match self.store.publish_call(&parent.id, &call.id, outputs) {
+                        Err(error) if error.code == "composition" => {
+                            failure(JobState::Failed, &error.code, &error.message)
+                        }
+                        other => other,
+                    },
+                    Err(error) => failure(JobState::Failed, &error.code, &error.message),
+                },
+            };
+        }
+        if parent.engine_digest != self.submission_pin(&parent.submission)? {
+            return failure(
+                JobState::Blocked,
+                "engine_changed",
+                "Composition execution environment changed before child admission",
+            );
+        }
+        let (child, fingerprint) = match self
+            .prepare_composition_child(&state, &composition, call, key, None)
+            .await
+        {
+            Ok(prepared) => prepared,
+            Err(error) => return failure(JobState::Failed, &error.code, &error.message),
+        };
+        match self
+            .store
+            .composition_child(&parent.id, &call.id, None, child, &fingerprint)
+        {
+            Ok(()) => self.wake.notify_one(),
+            Err(error) if error.code == "cancelled" => {
+                return failure(JobState::Failed, &error.code, &error.message);
+            }
+            Err(error) => return Err(error),
+        }
+        Ok(())
+    }
+
+    async fn prepare_composition_child(
+        &self,
+        state: &Waiting,
+        composition: &Composition,
+        call: &Call,
+        key: String,
+        item: Option<(usize, &Value)>,
+    ) -> Result<(Submission, String)> {
+        let child = composition.child(state, call, key, item)?;
+        child.validate_envelope()?;
+        let fingerprint = self.prepare_submission(&child, false).await?;
+        Ok((child, fingerprint))
+    }
+
+    async fn advance_iteration(
+        &self,
+        state: &Waiting,
+        composition: &Composition,
+        call: &Call,
+        iteration: &Iteration,
+    ) -> Result<()> {
+        let parent = &state.parent;
+        let settle = |status, error: Error| {
+            self.store
+                .settle_composition(&parent.id, status, None, Some(json!(error)))
+        };
+        let collection = match composition.collection(state, iteration) {
+            Ok(collection) => collection,
+            Err(error) => return settle(JobState::Failed, error),
+        };
+        let items = collection.as_array().expect("validated array");
+        let links = self.store.composition_items(&parent.id, &call.id)?;
+        let pending = links
+            .values()
+            .filter(|(_, status)| !status.settled())
+            .count();
+
+        // Already admitted siblings settle before the parent exposes its outcome.
+        let child_fault = [
+            JobState::Uncertain,
+            JobState::Blocked,
+            JobState::Failed,
+            JobState::Cancelled,
+        ]
+        .into_iter()
+        .find_map(|status| links.values().find(|(_, child)| *child == status));
+        if let Some((id, status)) = child_fault {
+            let (state, code) = match status {
+                JobState::Uncertain => (JobState::Uncertain, "subworkflow_uncertain"),
+                JobState::Blocked => (JobState::Blocked, "subworkflow_blocked"),
+                _ => (JobState::Failed, "subworkflow_failed"),
+            };
+            return if pending == 0 {
+                settle(state, Error::new(code, id))
+            } else {
+                Ok(())
+            };
+        }
+        if let Some((status, error)) = self.store.iteration_fault(&parent.id, &call.id)? {
+            return if pending == 0 {
+                settle(status, error)
+            } else {
+                Ok(())
+            };
+        }
+        if links.len() == items.len() && pending == 0 {
+            let outputs = call.iteration_output(links.values().map(|(id, _)| self.store.get(id)));
+            return match outputs
+                .and_then(|outputs| self.store.publish_call(&parent.id, &call.id, outputs))
+            {
+                Err(error) if error.code != "storage" => settle(JobState::Failed, error),
+                outcome => outcome,
+            };
+        }
+        if links.len() == items.len() || pending >= iteration.parallelism {
+            return Ok(());
+        }
+
+        let record_fault = |status, error: Error| {
+            self.store
+                .record_iteration_fault(&parent.id, &call.id, status, &error)
+        };
+        let body = composition.body(&parent.submission)?;
+        if parent.engine_digest
+            != self.execution_pin(&body, Composition::version(&parent.submission.workflow))?
+        {
+            return record_fault(
+                JobState::Blocked,
+                Error::new(
+                    "engine_changed",
+                    "Composition execution environment changed before item admission",
+                ),
+            );
+        }
+        if links.is_empty() {
+            for (index, value) in items.iter().enumerate() {
+                if let Err(mut error) = iteration.validate_item(value).and_then(|()| {
+                    composition
+                        .child_inputs(state, call, Some((index, value)))
+                        .map(|_| ())
+                }) {
+                    error.details = Some(json!({"call":call.id,"index":index}));
+                    return settle(JobState::Failed, error);
+                }
+            }
+        }
+        for (index, value) in items
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !links.contains_key(index))
+            .take(iteration.parallelism.saturating_sub(pending))
+        {
+            let (key, _) =
+                self.store
+                    .reserve_composition_call(&parent.id, &call.id, Some(index))?;
+            let (child, pin) = match self
+                .prepare_composition_child(state, composition, call, key, Some((index, value)))
+                .await
+            {
+                Ok(prepared) => prepared,
+                Err(error) => return record_fault(JobState::Failed, error),
+            };
+            match self
+                .store
+                .composition_child(&parent.id, &call.id, Some(index), child, &pin)
+            {
+                Ok(()) => self.wake.notify_one(),
+                Err(error) if error.code == "cancelled" => {
+                    return record_fault(JobState::Failed, error);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
     async fn work(&self, shutdown: CancellationToken) -> Result<()> {
         loop {
             if shutdown.is_cancelled() {
@@ -649,8 +1018,14 @@ impl Service {
                 continue;
             };
             let plan = self.store.plan(&job.id)?;
-            let submission = self.store.effective_submission(&job.id)?;
-            if plan.engine_digest != self.engine.submission_fingerprint(&submission) {
+            let original = self.store.effective_submission(&job.id)?;
+            let composition = Composition::version(&original.workflow);
+            let submission = if composition.is_some() {
+                Composition::parse(&original.workflow)?.body(&original)?
+            } else {
+                original
+            };
+            if plan.engine_digest != self.execution_pin(&submission, composition)? {
                 self.store.finish(&job.id,JobState::Blocked,None,Some(json!({"code":"engine_changed","message":"Pinned runtime configuration or operation contracts changed. Submit reviewed work under a new key."})))?;
                 continue;
             }
@@ -736,6 +1111,18 @@ impl Service {
                 && outcome
                     .as_ref()
                     .is_none_or(|value| matches!(value, Err(error) if error.code == "suspended"));
+            if composition.is_some()
+                && !journal_failed.load(Ordering::SeqCst)
+                && let Some(Ok(body)) = &outcome
+                && serde_json::to_vec(body)?.len() <= MAX_RESPONSE_BYTES / 2
+            {
+                self.store.park_composition(&job.id, body)?;
+                self.active
+                    .lock()
+                    .map_err(|_| Error::new("internal", "Active attempt lock poisoned"))?
+                    .remove(&job.id);
+                continue;
+            }
             let (state, result, error) = if journal_failed.load(Ordering::SeqCst) {
                 (
                     JobState::Uncertain,

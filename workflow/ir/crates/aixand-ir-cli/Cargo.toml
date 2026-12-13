@@ -9,7 +9,7 @@ repository.workspace = true
 
 [features]
 sdk = ["dep:aixand-ir-aixand"]
-frontend = ["dep:aixand-ir-frontend"]
+frontend = ["dep:aixand-ir-frontend", "dep:aixand-ir-authoring"]
 
 [[bin]]
 name = "aixand-ir"
@@ -24,6 +24,7 @@ tokio.workspace = true
 tokio-util.workspace = true
 aixand-ir-verifier = { version = "0.1.0-alpha.1", path = "../aixand-ir-verifier" }
 aixand-ir-aixand = { version = "0.1.0-alpha.1", path = "../aixand-ir-aixand", optional = true }
+aixand-ir-authoring = { version = "0.1.0-alpha.1", path = "../aixand-ir-authoring", optional = true }
 aixand-ir-frontend = { version = "0.1.0-alpha.1", path = "../aixand-ir-frontend", optional = true }
 
 [lints]

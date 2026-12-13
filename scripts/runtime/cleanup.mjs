@@ -13,7 +13,7 @@ import { readInstallationPlan, standardManagers, userEnvironment } from './insta
 const execute = promisify(execFile)
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const productNames = {
-  undercurrent: 'Undercurrent', runner: 'Runner', carrier: 'Carrier', 'orchestration-mcp': 'Orchestration MCP',
+  undercurrent: 'Undercurrent', runner: 'Runner', carrier: 'Carrier', conductor: 'Conductor', 'orchestration-mcp': 'Orchestration MCP',
   ...Object.fromEntries(['agent-manager', 'prompt-manager', 'skill-manager', 'mcp-manager', 'conversation-manager', 'server-manager', 'orchestration-mcp']
     .map(name => ['manager-suite/' + name, name])),
 }

@@ -27,8 +27,11 @@ flowchart LR
 | `operation_runs`, `retired_operations` | Claimed definitions/groups, sealed effect requests, operation status and removed identities |
 | `pending_adoptions` | Durable request to suspend and convert a legacy run |
 | `continuations` | Parent/key uniqueness, target template, mapping, engine pin, status and child link |
+| `composition_jobs`, `composition_calls` | Saved body result, next call, published aliases, deterministic child key and atomic child link |
+| `composition_iteration_faults` | Retained item-admission failure that closes iteration admission while already admitted siblings settle |
+| `human_waits` | Retained approval prompt, assigned responder, absolute expiry, and keyed decision or closure |
 
-`user_version` greater than 4 is refused with `storage_version`. Fresh creation first creates jobs/events; additive setup ensures the current tables and records version 4. The retained migration test checks survival of version-one jobs and checkpoint creation. It is not a proof of arbitrary future downgrade compatibility.
+`user_version` greater than 7 is refused with `storage_version`. Additive setup upgrades older databases to version 7 and preserves existing records. Use the predecessor's matching quiesced backup for rollback. The retained migration test checks survival of version-one jobs and checkpoint creation.
 
 ## Events and failure boundaries
 

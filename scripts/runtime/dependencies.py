@@ -176,6 +176,27 @@ def handoffs(cache, target):
     return result
 
 
+def conductor_handoff(cache, target):
+    """Use the exact independently released Conductor handoff when pinned."""
+    pin = locked().get('conductor')
+    if not pin or target not in pin['assets']:
+        return None
+    record = pin['assets'][target]
+    cache = Path(cache)
+    archive = download(record, cache / 'downloads' / record['filename'])
+    with tempfile.TemporaryDirectory(prefix='.conductor-handoff-', dir=cache) as temporary:
+        handoff = extract(archive, Path(temporary) / 'archive')
+        descriptor = json.loads((handoff / 'product-descriptor.json').read_text())
+        if (descriptor['version'] != pin['version'] or descriptor['target'] != target
+                or descriptor['manifest_sha256'] != record['manifestSha256']
+                or descriptor['products']['conductor']['release'] != record['productRelease']):
+            raise ValueError('Canonical Conductor product identity differs')
+        output = cache / 'handoffs' / 'conductor'
+        output.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(handoff, output)
+    return output
+
+
 def source(name, cache):
     record = locked()['sources'][name]
     cache = Path(cache)

@@ -45,6 +45,10 @@ def build(component, output, target, *, runtime=None, role=None, source=None, we
                                  modes_sha256=modes_sha256, web_artifact=web_artifact, web_sha256=web_sha256)
     catalog = load_catalog()
     require(component in catalog["components"], "Unknown release component")
+    if component == "ir":
+        run(sys.executable, "-B", ROOT / "scripts/verify-workflow-ir.py")
+    if component == "runner-client":
+        run(sys.executable, "-B", ROOT / "scripts/verify-workflow-ir.py", "--runner")
     output = Path(output).resolve()
     require(not output.exists(), "Use a fresh component release output")
     output.mkdir(parents=True)

@@ -46,12 +46,13 @@ function runStatus(run: ChatWorkflow): WorkflowStatus {
 }
 
 export function Workflows({
-  workflows, onOpen, create, notice,
+  workflows, onOpen, onOpenEditor, create, notice,
   runs, onOpenRun, runError, runLoading, nextOffset, loadRuns,
   agents, projects = [],
 }: {
   workflows: SavedWorkflow[]
   onOpen: (id: string) => void
+  onOpenEditor: () => void
   create: (name: string, template?: WorkflowTemplate) => string
   notice: string
   runs: ChatWorkflow[]
@@ -115,6 +116,7 @@ export function Workflows({
 
   return <div className="page-stack workflow-library">
     <PageHeader title="Workflows" className="ws-heading" actions={<div className="workflow-library-tools">
+      <Button variant="secondary" onPress={onOpenEditor}>IR editor</Button>
       <SearchField ref={search} label="Search workflows" placeholder="Search workflows…" value={query} onChange={setQuery} />
       <Popover title="Filter workflows" className="workflow-filter-popover" trigger={<Button variant="ghost" className="workflow-filter-trigger"
         aria-label={`Filter workflows${activeFilters ? `, ${activeFilters} active ${activeFilters === 1 ? 'filter' : 'filters'}` : ''}`}>

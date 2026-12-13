@@ -25,6 +25,8 @@ sequenceDiagram
 | `lookup` | `key` | Job or null |
 | `result` | `id` | `{id,state,result,error}` |
 | `events` | `id`, optional `after`, `limit` | `{events,state,next_after,has_more}` |
+| `human_waits` | `id` of workflow, optional `after`, `limit` | `{waits,next_after,has_more}` for the workflow and its composed descendants |
+| `answer_human_wait` | `id` of workflow, `wait_id`, `answer` with `key,responder,decision` and optional `comment` | Durable approval record |
 | `cancel` | `id` | Job after recording cancellation intent |
 | `cancel_key` | `key` | Existing job or null plus durable tombstone |
 | `resume` | `id` | Requeued uncertain resumable Job |
@@ -51,6 +53,7 @@ Success envelope is `{"ok":true,"data":...}`. Error envelope is `{"ok":false,"er
 | Row page | Default 100, range 1–500; negative `after` rejected |
 | Event cursor | Global event sequence filtered to one job; use returned `next_after` |
 | Job list cursor | Submission sequence, independent of event sequence |
+| Human wait cursor | Wait sequence within the requested workflow tree |
 | Rust client | Whole request timeout 30 seconds; timeout may follow commit |
 | Service stream | Five-second request read and response write deadlines |
 
@@ -64,6 +67,7 @@ Success envelope is `{"ok":true,"data":...}`. Error envelope is `{"ok":false,"er
 | `not_found`, `state`, `legacy_plan` | Unknown job or operation invalid for retained lifecycle |
 | `engine_changed` | Effective execution environment no longer matches pin |
 | `revision_conflict`, `step_locked`, `identity_retired`, `run_finalizing` | Plan mutation rejected by concurrent/admitted work |
+| `responder`, `wait_closed` | The caller is outside the wait's assigned identity or the request has expired or closed |
 | `effect_uncertain`, `journal_failed`, `shutdown_timeout` | Execution evidence or cleanup is incomplete; inspect before retry |
 | `service_owned`, `storage`, `storage_version`, `socket` | Home ownership/storage/endpoint failure |
 

@@ -17,6 +17,7 @@ import uuid
 from aixand_filesystem import private_directory, is_private
 
 from aixand_local_runtime import open_local_connection
+from conversation_manager import ConversationError
 from orchestration_mcp.backend import LocalBackend
 from orchestration_mcp.broker import Host
 from orchestration_mcp.errors import OrchestrationError
@@ -24,6 +25,9 @@ from orchestration_mcp.execution_tools import TERMINALS, validate
 from orchestration_mcp.resources import SCHEMA, digest
 from application.chat_titles import delegated_title, display_title, title_from_message
 from application.project_tools import ProjectTools
+from application.services.conductor_conversation import chat_operation, new_chat_route
+from application.services.workflow_effects import SuiteWorkflowEffects
+from application.services.conductor_supervision import EVALUATION_TOOLS, SUPERVISION_TOOLS
 from orchestration_mcp.tool_groups.projects import PROJECT_NAMES
 
 TERMINAL_NAMES = {tool["name"] for tool in TERMINALS}
@@ -37,6 +41,7 @@ STOPPING = {
 }
 RESTRICTED = {
     "answer_conversation_request",
+    "inspect_delegated_task_binding",
     "set_conversation_setting",
     "run_conversation_command",
 }
@@ -50,6 +55,20 @@ TARGETS = {
     "execution_id": "terminal",
     "task_id": "task",
     "workflow_id": "workflow",
+}
+COORDINATED_TOOLS = {
+    "start_conversation",
+    "send_conversation_message",
+    "cancel_conversation_turn",
+    "steer_conversation",
+    "queue_conversation_message",
+    "queue_conversation_followup",
+    "close_conversation",
+    "delegate_conversation_task",
+    "cancel_delegated_task",
+    "submit_conversation_workflow",
+    "resume_execution_workflow",
+    "cancel_execution_workflow",
 }
 
 
@@ -107,6 +126,9 @@ class ChatBackend:
     async def execute(self, name, arguments, request_id):
         row = self.row()
         parent = self.manager.chats.get(self.identifier)
+        captured = parent.get("suiteToolContext")
+        if captured and captured["digest"] != row["digest"]:
+            raise OrchestrationError("integrity", "The chat tool contract differs from its captured digest")
         if parent.get("startupStatus") != "completed":
             raise OrchestrationError(
                 "uncertain",
@@ -118,10 +140,17 @@ class ChatBackend:
             raise OrchestrationError(
                 "unavailable", "Tool is outside this chat contract"
             )
+        if name in EVALUATION_TOOLS or name in SUPERVISION_TOOLS:
+            if not row["active"]:
+                raise OrchestrationError("unauthorized", "This Suite tool context was revoked")
+            validate(arguments, tool["inputSchema"])
+            return await self.manager.chats.supervision.tool(name, arguments, request_id, parent)
         mutation = (
             "operation_id" in tool["inputSchema"]["properties"]
             and name != "inspect_execution_operation"
         )
+        if mutation and await self.manager.chats.supervision.supervising_turn(parent):
+            raise OrchestrationError("unauthorized", "Use the monitor's authorized action tools from a supervisor turn")
         if not row["active"] and mutation and name not in STOPPING:
             raise OrchestrationError(
                 "unauthorized",
@@ -185,10 +214,6 @@ class ChatBackend:
                     "Native terminal launches require the captured full-access environment/workspace",
                 )
             args["environment_id"] = row["environment_id"]
-        mutation = (
-            "operation_id" in tool["inputSchema"]["properties"]
-            and name != "inspect_execution_operation"
-        )
         if mutation:
             args["operation_id"] = self.manager.claim(self.identifier, name, arguments)
         elif name == "inspect_execution_operation":
@@ -200,7 +225,7 @@ class ChatBackend:
                 name, args, current_project_id=parent.get("projectId")
             )
         else:
-            result = await self.manager.backend.execute(name, args, request_id)
+            result = await self.execute_owner(row, name, args, request_id)
         await self.manager.observe(self.identifier, name, result)
         if name == "list_execution_agents":
             result["agents"] = [
@@ -222,6 +247,33 @@ class ChatBackend:
                 if self.manager.owns(self.identifier, "task", item["task_id"])
             ]
         return self.manager.present(self.identifier, result)
+
+    async def execute_owner(self, row, name, args, request_id):
+        route = row.get("conductor_route")
+        backend = self.manager.backend
+        if route is None:
+            return await backend.execute(name, args, request_id)
+        inspecting = name == "inspect_execution_operation"
+        operation_id = args.get("operation_id")
+        tool = self.manager.call_tool(self.identifier, operation_id) if inspecting else name
+        if tool not in COORDINATED_TOOLS:
+            return await backend.execute(name, args, request_id)
+        evidence = {}
+
+        async def execute(tool_name, arguments):
+            reply = await backend.execute(tool_name, arguments, request_id)
+            if tool_name == "inspect_execution_operation":
+                evidence.update(reply)
+            return reply
+
+        try:
+            result = await chat_operation(
+                self.manager.chats.executions, route, tool, operation_id,
+                None if inspecting else args, execute=execute,
+            )
+        except ConversationError as error:
+            raise OrchestrationError(error.code, error.message, uncertain=error.uncertain) from error
+        return {**evidence, "operation": result} if inspecting else result
 
     async def close(self):
         pass  # The Suite workspace owns the shared backend and SDK clients.
@@ -245,7 +297,12 @@ class SuiteTools:
         ).fetchone()
         if not row:
             raise OrchestrationError("not_found", "Suite tool context not found")
-        return json.loads(row[0])
+        context = json.loads(row[0])
+        accepted = {name: value for name, value in context.items() if name != "digest"}
+        accepted["active"] = True
+        if digest(accepted) != context.get("digest"):
+            raise OrchestrationError("integrity", "The stored chat tool contract failed its digest check")
+        return context
 
     def save(self, row):
         with self.chats.db:
@@ -272,6 +329,7 @@ class SuiteTools:
             socket = Path(
                 os.environ.get("SUITE_WORKFLOW_SOCKET") or self.runtime / "effects.sock"
             )
+            socket.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             if socket.exists():
                 try:
                     async with asyncio.timeout(0.5):
@@ -285,7 +343,9 @@ class SuiteTools:
                         "busy",
                         "The configured workflow effect socket already has a live owner",
                     )
-            backend.execution_workflows().socket = socket
+            runner_home = self.runner_home or os.environ.get("WORKFLOW_RUNNER_HOME") or os.environ.get("RUNNER_HOME")
+            backend.workflow_adapter = SuiteWorkflowEffects(self.chats, runner_home=runner_home)
+            backend.workflow_adapter.socket = socket
         try:
             await backend.prepare_host()
         except BaseException:
@@ -328,6 +388,8 @@ class SuiteTools:
                 props["cwd"] = {"type": "string", "enum": [record["cwd"]]}
                 props.pop("task_id", None)
             result.append(tool)
+        if record["provider"] == "codex":
+            result.extend(self.chats.supervision.tools())
         return result
 
     async def ensure(self, record, permission_mode=None, *, read_only=False):
@@ -390,6 +452,11 @@ class SuiteTools:
                     + (["terminals"] if policy["terminals"] else []),
                 )
                 row["contract"] = self.contract(worker, policy)
+                if (
+                    os.environ.get("SUITE_CONDUCTOR_CAPTURED_TOOLS") == "1"
+                    and os.environ.get("SUITE_CONDUCTOR_CLI")
+                ):
+                    row["conductor_route"] = new_chat_route(self.chats.executions, self.chats.state.path)
                 row["digest"] = digest(row)
                 self.save(row)
             if record["id"] not in self.hosts:
@@ -570,6 +637,15 @@ class SuiteTools:
             )
         return row[0]
 
+    def call_tool(self, chat, identifier):
+        row = self.chats.db.execute(
+            "SELECT tool FROM suite_tool_calls WHERE chat_id=? AND id=?",
+            (chat, identifier),
+        ).fetchone()
+        if not row:
+            raise OrchestrationError("unauthorized", "Operation does not belong to this chat")
+        return row[0]
+
     def present(self, chat, result):
         result = deepcopy(result)
         if isinstance(result, dict):
@@ -645,7 +721,7 @@ class SuiteTools:
                 )
                 await self.observe(chat, "get_delegated_task", task)
 
-    def enroll(self, chat, key, task=None):
+    def enroll(self, chat, key, task=None, launch=None, *, conductor=False):
         try:
             binding = self.chats.executions.binding(key, "conversation")
         except OrchestrationError:
@@ -659,7 +735,23 @@ class SuiteTools:
                     "integrity", "Child is already bound to another Suite chat"
                 )
             return
-        parent, context = self.chats.get(chat), self.context(chat)
+        parent = self.chats.get(chat)
+        if launch is not None:
+            context = {
+                "provider": launch["provider"],
+                "profile": launch["suite"]["profile"],
+                "environment_id": launch["environment_id"],
+                "cwd": launch["cwd"],
+            }
+        elif conductor:
+            context = {
+                "provider": parent["provider"],
+                "profile": parent["profile"],
+                "environment_id": parent["environmentId"],
+                "cwd": parent["cwd"],
+            }
+        else:
+            context = self.context(chat)
         project = (
             ProjectTools(self.chats.projects).captured(binding["operation_id"])
             if binding.get("project_id") else None
@@ -671,22 +763,21 @@ class SuiteTools:
             sdkExecutionId=key,
             startupStatus="completed",
             provider=context["provider"],
-            backend="native-" + context["provider"],
+            backend=parent["backend"] if launch else "native-" + context["provider"],
             backendRoute="managed",
             profile=context["profile"],
             environmentId=context["environment_id"],
             cwd=binding.get("cwd", context["cwd"]),
             title=title or "Child conversation",
             titlePending=title is None,
-            mode="work" if project else parent["mode"],
+            mode="work" if project or launch else parent["mode"],
             project=project["name"] if project else parent.get("project", ""),
             projectId=project["id"] if project else parent.get("projectId"),
             originChatId=chat,
             parentChatId=chat,
             parentTitle=parent["title"],
-            resourceSnapshot=deepcopy(
-                parent.get("baseResourceSnapshot", parent["resourceSnapshot"])
-            ),
+            resourceSnapshot=deepcopy(launch["resources"] if launch else
+                parent.get("baseResourceSnapshot", parent["resourceSnapshot"])),
             resourceReport={
                 "items": [
                     deepcopy(item)
@@ -735,6 +826,9 @@ class SuiteTools:
         self.chats.save(record)
 
     async def restore(self):
+        if os.environ.get("SUITE_WORKFLOW_SOCKET"):
+            async with self.lock:
+                await self.prepare_base()
         rows = self.chats.db.execute(
             "SELECT record FROM suite_tool_contexts"
         ).fetchall()

@@ -3,7 +3,7 @@ profile = "workspace"
 
 [workspace]
 name = "suite-tools"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 default-product = "aixand-suite/orchestration-mcp"
 targets = ["linux-x86_64-gnu", "linux-arm64-gnu", "macos-x86_64", "macos-arm64", "windows-x86_64-msvc"]
 
@@ -15,7 +15,7 @@ build = [["{python}", "-B", "{root}/scripts/package-orchestration.py", "--output
 
 [products."aixand-suite/orchestration-mcp"]
 adapter = "python"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 components = ["orchestration"]
 dependencies = []
 python = "3.12.14"

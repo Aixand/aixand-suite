@@ -12,6 +12,7 @@ import type {
 } from './ir'
 export type CatalogResult = { catalogs: Catalog[]; sdkConfigured: boolean }
 export class WorkflowConnection {
+  durableRuns = false
   private socket: WebSocket
   private pending = new Map<
     string,
@@ -38,6 +39,7 @@ export class WorkflowConnection {
     this.socket.onmessage = (event) => {
       const message = JSON.parse(event.data)
       if (message.type === 'ready') {
+        this.durableRuns = message.durableRuns === true
         this.ready = true
         onReady()
         return

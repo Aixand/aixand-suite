@@ -6,6 +6,7 @@ from copy import deepcopy
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import unittest
 from unittest.mock import patch, AsyncMock
@@ -393,6 +394,58 @@ class SuiteToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(inspected["operation"]["operation_id"], "lost")
         client.start_conversation.assert_awaited_once()
         self.assertEqual(len(self.launches), 1)
+
+    @unittest.skipUnless(os.environ.get("AIXAND_TEST_CONDUCTOR_ROOT"), "Set AIXAND_TEST_CONDUCTOR_ROOT")
+    async def test_captured_contract_can_route_to_conductor_and_recover_after_rollback(self):
+        conductor = Path(os.environ["AIXAND_TEST_CONDUCTOR_ROOT"])
+        state = self.root / "captured-conductor"
+        environment = {
+            "SUITE_CONDUCTOR_CLI": str(conductor / "packages/orchestration/conversation/dist/cli.js"),
+            "SUITE_CONDUCTOR_CHAT_ROUTE": "0",
+            "SUITE_CONDUCTOR_CAPTURED_TOOLS": "1",
+            "CONDUCTOR_STATE_DIR": str(state),
+        }
+        with patch.dict(os.environ, environment):
+            await self.create(suiteTools=True, permissionMode="workspace-write")
+            process = await self.client()
+            listing = await self.request(process, "tools/list", {})
+            args = self.startup("captured-child")
+            accepted = await self.call(process, "start_conversation", args)
+            self.assertEqual(accepted["status"], "completed", accepted)
+            self.assertEqual(accepted["operation_id"], "captured-child")
+            context = self.chats.tools.context("created")
+            route = context["conductor_route"]
+            self.assertEqual(route["state"], str(state))
+            with sqlite3.connect(state / "conversations.sqlite3") as db:
+                record = db.execute(
+                    "SELECT kind,status,owner_attempt_id FROM conversation_operations WHERE scope=?",
+                    ("suite-chat:" + route["scope"],),
+                ).fetchall()
+            self.assertEqual(record, [("suite-chat", "completed", accepted["child_operation_id"])])
+            await self.stop_client(process)
+
+            os.environ["SUITE_CONDUCTOR_CAPTURED_TOOLS"] = "0"
+            await self.chats.close()
+            self.chats = self.new()
+            self.chats.tools.runner_home = self.root / "runner"
+            await self.chats.restore()
+            process = await self.client()
+            self.assertEqual(listing["result"], (await self.request(process, "tools/list", {}))["result"])
+            self.assertEqual(accepted, await self.call(process, "start_conversation", args))
+            observed = await self.call(process, "inspect_execution_operation", {"operation_id": "captured-child"})
+            self.assertEqual(accepted, observed["operation"])
+            self.assertEqual(len(self.launches), 2)
+            await self.chats.tools.revoke("created")
+            denied = await self.call(process, "start_conversation", self.startup("revoked-child"))
+            self.assertEqual(denied["error"]["code"], "unauthorized")
+            observed = await self.call(process, "inspect_execution_operation", {"operation_id": "captured-child"})
+            self.assertEqual(accepted, observed["operation"])
+            context = self.chats.tools.context("created")
+            context["contract"][0]["description"] = "Altered after capture"
+            self.chats.tools.save(context)
+            stale = await self.call(process, "inspect_execution_operation", {"operation_id": "captured-child"})
+            self.assertEqual(stale["error"]["code"], "integrity")
+            await self.stop_client(process)
 
     async def test_child_approvals_stay_owned_by_the_human_ui(self):
         await self.create(suiteTools=True, permissionMode="workspace-write")

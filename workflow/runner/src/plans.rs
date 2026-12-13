@@ -3,7 +3,7 @@
 use crate::{
     Error, Job, JobState, Result, Submission,
     model::{MAX_REQUEST_BYTES, digest, now},
-    store::{Store, event, get, save},
+    store::{Store, event, get, read_checkpoint, save, write_checkpoint},
 };
 use aixand_ir_runner::{Failure, GraphControl, GraphRevision};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -63,6 +63,28 @@ pub(crate) fn initialize(c: &Connection, job: &Job) -> Result<()> {
         params![job.id, job.request_digest, source, authoring, now()],
     )?;
     Ok(())
+}
+
+pub(crate) fn change_hold(c: &Connection, job: &Job, held: bool) -> Result<PlanSnapshot> {
+    let plan = snapshot(c, job)?;
+    if plan.revision == 0
+        || plan.phase != "open"
+        || !matches!(job.state, JobState::Queued | JobState::Running)
+        || job.cancel_requested
+    {
+        return Err(Error::new(
+            "state",
+            "Only an open mutable run can hold upcoming steps",
+        ));
+    }
+    if held != plan.held {
+        c.execute(
+            "UPDATE execution_plans SET held=? WHERE job_id=?",
+            params![held, job.id],
+        )?;
+        event(c, &job.id, "dispatch_held", &json!({"held":held}))?;
+    }
+    snapshot(c, job)
 }
 
 pub(crate) fn snapshot(c: &Connection, job: &Job) -> Result<PlanSnapshot> {
@@ -157,6 +179,9 @@ fn definitions(workflow: &Value) -> Result<BTreeMap<String, (String, Value)>> {
                 json!({"step":step,"dependencies":graph.dependencies.get(step.id())});
             if let Some(policy) = graph.context.chat_policies.get(step.id()) {
                 definition["chat_policy"] = serde_json::to_value(policy)?;
+            }
+            if let Some(policy) = graph.retry_policies.get(step.id()) {
+                definition["retry_policy"] = serde_json::to_value(policy)?;
             }
             result.insert(step.id().into(), (group, definition));
         }
@@ -514,7 +539,7 @@ impl Store {
             if let Some(context) = after["context"].as_object_mut() {
                 context.remove("chatPolicies");
             }
-            for field in ["workflow", "dependencies", "groups"] {
+            for field in ["workflow", "dependencies", "groups", "retryPolicies"] {
                 before.as_object_mut().unwrap().remove(field);
                 after.as_object_mut().unwrap().remove(field);
             }
@@ -610,26 +635,7 @@ impl Store {
     pub fn hold(&self, id: &str, held: bool) -> Result<PlanSnapshot> {
         let mut c = self.connection()?;
         let tx = c.transaction()?;
-        let job = get(&tx, id)?;
-        let plan = snapshot(&tx, &job)?;
-        if plan.revision == 0
-            || plan.phase != "open"
-            || !matches!(job.state, JobState::Queued | JobState::Running)
-            || job.cancel_requested
-        {
-            return Err(Error::new(
-                "state",
-                "Only an open mutable run can hold upcoming steps",
-            ));
-        }
-        tx.execute(
-            "UPDATE execution_plans SET held=? WHERE job_id=?",
-            params![held, id],
-        )?;
-        if held != plan.held {
-            event(&tx, id, "dispatch_held", &json!({"held":held}))?;
-        }
-        let plan = snapshot(&tx, &job)?;
+        let plan = change_hold(&tx, &get(&tx, id)?, held)?;
         tx.commit()?;
         Ok(plan)
     }
@@ -719,6 +725,7 @@ impl Store {
                     for (source, target) in [
                         ("permissionMode", "permission_mode"),
                         ("permissionSource", "permission_source"),
+                        ("sdkApprovalPolicy", "sdk_approval_policy"),
                         ("profileSelection", "profile_selection"),
                         ("profileRequirements", "profile_requirements"),
                     ] {
@@ -743,24 +750,9 @@ impl Store {
         let mut c = self.connection()?;
         let tx = c.transaction()?;
         if let Some(outputs) = outputs {
-            let saved: Option<String> = tx
-                .query_row("SELECT data FROM checkpoints WHERE job_id=?", [id], |r| {
-                    r.get(0)
-                })
-                .optional()?;
-            let mut checkpoint: Value = saved
-                .map(|s| serde_json::from_str(&s))
-                .transpose()?
-                .unwrap_or(json!({}));
-            if checkpoint.get("published").is_none() {
-                checkpoint["published"] = json!({});
-            }
-            checkpoint["published"][invocation] = outputs.clone();
-            let source = serde_json::to_string(&checkpoint)?;
-            if source.len() > crate::model::MAX_RESPONSE_BYTES / 2 {
-                return Err(Error::new("checkpoint_limit", "Checkpoint exceeds 8 MiB"));
-            }
-            tx.execute("INSERT INTO checkpoints VALUES (?,?) ON CONFLICT(job_id) DO UPDATE SET data=excluded.data",params![id,source])?;
+            let mut checkpoint = read_checkpoint(&tx, id)?;
+            crate::graph::record_publication(&mut checkpoint, invocation, outputs);
+            write_checkpoint(&tx, id, &checkpoint)?;
         }
         tx.execute(
             "UPDATE operation_runs SET state='completed' WHERE job_id=? AND invocation=?",
@@ -1069,6 +1061,16 @@ fn validate_export(workflow: &Value, path: &str) -> Result<()> {
         .unwrap_or("")
         .replace("~1", "/")
         .replace("~0", "~");
+    if crate::composition::Composition::version(workflow).is_some() {
+        return if ["body", "calls"].contains(&first.as_str()) {
+            Ok(())
+        } else {
+            Err(Error::new(
+                "input_mapping",
+                "Unknown composition result export",
+            ))
+        };
+    }
     let outputs = if workflow["format"] == "aixand.workflow-graph" {
         &workflow["workflow"]["outputs"]
     } else {
@@ -1119,6 +1121,15 @@ pub struct PlanControl {
     id: String,
     cancellation: tokio_util::sync::CancellationToken,
 }
+
+#[derive(Deserialize, Serialize)]
+pub(crate) struct RetryAttempt {
+    pub id: String,
+    pub ordinal: u8,
+    pub ready_at: i64,
+    pub exhausted: bool,
+}
+
 impl PlanControl {
     pub(crate) fn new(
         store: Arc<Store>,
@@ -1141,8 +1152,99 @@ impl PlanControl {
     pub fn request(&self, id: &str, candidate: &Value) -> Result<Value> {
         self.store.sealed_request(&self.id, id, candidate)
     }
+    pub(crate) fn retry_policy(
+        &self,
+        invocation: &str,
+    ) -> Result<Option<crate::graph::RetryPolicy>> {
+        let c = self.store.connection()?;
+        let definition: String = c.query_row(
+            "SELECT definition FROM operation_runs WHERE job_id=? AND invocation=?",
+            params![self.id, invocation],
+            |row| row.get(0),
+        )?;
+        let definition: Value = serde_json::from_str(&definition)?;
+        definition
+            .get("retry_policy")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(Error::from)
+    }
+
+    pub(crate) fn retry_attempt(
+        &self,
+        invocation: &str,
+        rejected: Option<u8>,
+        policy: &crate::graph::RetryPolicy,
+    ) -> Result<RetryAttempt> {
+        let mut c = self.store.connection()?;
+        let tx = c.transaction()?;
+        let mut checkpoint = read_checkpoint(&tx, &self.id)?;
+        let mut attempt: RetryAttempt =
+            if let Some(retained) = checkpoint["graph_retries"].get(invocation) {
+                serde_json::from_value(retained.clone())?
+            } else {
+                RetryAttempt {
+                    id: String::new(),
+                    ordinal: 1,
+                    ready_at: now(),
+                    exhausted: false,
+                }
+            };
+        if let Some(previous) = rejected {
+            if attempt.ordinal != previous || attempt.exhausted {
+                return Err(Error::new(
+                    "checkpoint",
+                    "The retry attempt changed before recording its rejection",
+                ));
+            }
+            if attempt.ordinal >= policy.max_attempts {
+                attempt.exhausted = true;
+            } else {
+                attempt.ordinal += 1;
+                attempt.ready_at = now() + i64::from(policy.delay_ms);
+            }
+        } else if !attempt.id.is_empty() {
+            return Ok(attempt);
+        }
+        attempt.id = digest(&json!([1, self.id, invocation, attempt.ordinal]))?;
+        checkpoint["graph_retries"][invocation] = serde_json::to_value(&attempt)?;
+        write_checkpoint(&tx, &self.id, &checkpoint)?;
+        event(
+            &tx,
+            &self.id,
+            if attempt.exhausted {
+                "retry_exhausted"
+            } else if rejected.is_some() {
+                "retry_scheduled"
+            } else {
+                "retry_attempt"
+            },
+            &json!({"invocation":invocation,"attempt":&attempt}),
+        )?;
+        tx.commit()?;
+        Ok(attempt)
+    }
     pub fn completed(&self, id: &str) -> Result<()> {
         self.store.publish_operation(&self.id, id, None)
+    }
+    pub(crate) fn record_graph_report(&self, invocation: &str, report: &Value) -> Result<()> {
+        let mut connection = self.store.connection()?;
+        let tx = connection.transaction()?;
+        let mut checkpoint = read_checkpoint(&tx, &self.id)?;
+        crate::graph::retain_report(&mut checkpoint, invocation, report);
+        write_checkpoint(&tx, &self.id, &checkpoint)?;
+        tx.commit()?;
+        Ok(())
+    }
+    pub(crate) fn record_graph_failure(&self, failure: &Failure) -> Result<()> {
+        let mut connection = self.store.connection()?;
+        let tx = connection.transaction()?;
+        let mut checkpoint = read_checkpoint(&tx, &self.id)?;
+        checkpoint["graph_failure"] = serde_json::to_value(failure)?;
+        write_checkpoint(&tx, &self.id, &checkpoint)?;
+        tx.commit()?;
+        Ok(())
     }
     pub fn finalize(&self, revision: u64) -> Result<bool> {
         self.store.seal_plan(&self.id, revision)

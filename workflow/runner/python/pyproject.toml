@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aixand-suite-runner-client"
-version = "0.1.0a2"
+version = "0.1.0a3"
 description = "Standard-library Python client for the local Aixand job runner"
 readme = "README.md"
 license = "Apache-2.0"

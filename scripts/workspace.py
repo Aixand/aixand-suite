@@ -102,8 +102,12 @@ def main(argv=None):
                 "orchestration-mcp": [[str(python), "-B", "-m", "unittest", "discover", "-s", "mcps/orchestration/tests"]],
                 "ir": [["cargo", "test", "--locked", "--manifest-path", "workflow/ir/Cargo.toml"]],
                 "runner": [["cargo", "test", "--locked", "--manifest-path", "workflow/runner/Cargo.toml"]],
-                "runner-client": [[str(python), "-B", "-m", "unittest", "discover", "-s", "workflow/runner/python", "-p", "test_*.py"]],
+                "runner-client": [[str(python), "-B", "-m", "unittest", "discover", "-s", "workflow/runner/tests/python", "-p", "test_*.py"]],
             }
+            if {"runner", "runner-client"}.intersection(names):
+                run([sys.executable, "-B", ROOT / "scripts/verify-workflow-ir.py", "--runner"])
+            elif "ir" in names:
+                run([sys.executable, "-B", ROOT / "scripts/verify-workflow-ir.py"])
             for name in names:
                 for command in tests[name]:
                     run(command)

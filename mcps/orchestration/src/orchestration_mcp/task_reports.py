@@ -18,6 +18,10 @@ MAX_REPORT = 24000
 MAX_BODY = 64000
 
 
+def worker_address(task_id, attempt_id):
+    return f"orchestration/worker/{task_id}/{attempt_id}"
+
+
 def result_body(value, *, task_id, attempt_id):
     if not isinstance(value, dict) or set(value) - {
         "schema",
@@ -115,7 +119,7 @@ class CarrierReports:
         carrier = require("carrier")
         task_id, attempt_id = row["task_id"], row["attempt_id"]
         recipient = f"orchestration/results/{task_id}/{attempt_id}"
-        sender = f"orchestration/worker/{task_id}/{attempt_id}"
+        sender = worker_address(task_id, attempt_id)
         for receiver, address in ((True, recipient), (False, sender)):
             credentials = self.path(
                 task_id,
@@ -137,6 +141,8 @@ class CarrierReports:
                 "url": self.url,
                 "credentials": str(credentials),
             }
+            if not receiver and row.get("peer_group_id"):
+                context.update(peer_group_id=row["peer_group_id"], executions_home=str(self.executions.home.resolve()))
             write_private(
                 self.path(
                     task_id, attempt_id, "receiver.json" if receiver else "submit.json"
@@ -328,7 +334,14 @@ class ReportBackend:
         if self.context.get("schema") != CONTEXT_SCHEMA:
             raise OrchestrationError("validation", "Invalid task report context")
         self.client_factory = client_factory
+        self.peers = None
+        if self.context.get("peer_group_id"):
+            from .peer_mailbox import PeerMailbox
+
+            self.peers = PeerMailbox(self.context, client_factory=client_factory)
         self.instructions = "Submit the assigned task outcome with submit_task_result. Final chat text and process exit are not task reports. Repeating the same result returns its original Carrier publication; a different result conflicts."
+        if self.peers is not None:
+            self.instructions += " Use the peer inbox for coordination with assignments in your group."
 
     def tools(self):
         from .execution_tools import tool
@@ -369,7 +382,8 @@ class ReportBackend:
                 },
                 ("outcome", "report"),
                 mutation=True,
-            )
+            ),
+            *(self.peers.tools() if self.peers is not None else ()),
         ]
 
     def capabilities(self):
@@ -383,6 +397,8 @@ class ReportBackend:
         from .execution_tools import validate
 
         if name != "submit_task_result":
+            if self.peers is not None:
+                return await self.peers.execute(name, arguments)
             raise OrchestrationError(
                 "unauthorized", "Only this task result may be submitted"
             )

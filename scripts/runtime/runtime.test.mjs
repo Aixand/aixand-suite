@@ -1,10 +1,13 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { configuration, retainRuntimeReceipt, deploymentArguments, doctor, uninstallProducts } from './runtime.mjs'
+import { execFileSync, spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { configuration, retainRuntimeReceipt, deploymentArguments, doctor, stop, uninstallProducts } from './runtime.mjs'
 import { mkdtemp, mkdir, writeFile, readFile, chmod, rm } from 'node:fs/promises'
 import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { options } from './setup.mjs'
+import { automationCommand, automationDefinitions } from './server-automation.mjs'
 
 test('first-run doctor initializes default configuration and preserves existing preferences', { skip: process.platform === 'win32' }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'aixand-doctor-first-run-'))
@@ -84,6 +87,53 @@ test('supports a separate state directory and explicit unused test ports', () =>
   assert.equal(config.env.WORKFLOW_RUNNER_HOME, '/isolated/state/runner')
 })
 
+test('Server Automation is opt-in and shares the installed workflow authority', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'aixand-automation-config-'))
+  const base = join(root, 'workspace')
+  const input = { HOME: root, AIXAND_LOCAL_HOME: base, CONDUCTOR_WORK_MANAGER_DATABASE: '/outside.db' }
+  try {
+    await writeFile(join(root, 'manifest.json'), JSON.stringify({ role: 'server' }))
+    const disabled = configuration(root, input)
+    assert.equal(disabled.serviceNames.length, 3)
+    assert.throws(() => automationCommand(disabled, 'automation', ['list'], {}), /automation\.json/)
+    await mkdir(join(base, 'config'), { recursive: true })
+    const file = join(base, 'config/automation.json')
+    await writeFile(file, JSON.stringify({ schema: 1, irCli: 'relative' }))
+    const enabled = configuration(root, input)
+    assert.equal(enabled.serviceNames.at(-1), enabled.automationName)
+    assert.throws(() => automationCommand(enabled, 'automation', ['list'], {}), /absolute irCli/)
+    await writeFile(file, JSON.stringify({ schema: 1, irCli: process.execPath }))
+    const customHome = join(base, 'retained-definitions')
+    const saved = { SUITE_CONDUCTOR_DEFINITIONS_HOME: customHome, SUITE_CONDUCTOR_RUNNER_ROUTE: 'retained-runner' }
+    const { env } = automationCommand(enabled, 'automation', ['check'], saved)
+    assert.equal(env.CONDUCTOR_WORKFLOW_DEFINITIONS_HOME, automationDefinitions(enabled, saved).SUITE_CONDUCTOR_DEFINITIONS_HOME)
+    assert.equal(env.CONDUCTOR_WORKFLOW_DEFINITIONS_HOME, customHome)
+    assert.equal(env.CONDUCTOR_WORKFLOW_ROUTE, 'retained-runner')
+    assert.equal(env.CONDUCTOR_WORKFLOW_SCOPE, env.CONDUCTOR_WORK_SCOPE)
+    assert.equal(env.WORKFLOW_RUNNER_HOME, join(base, 'runner'))
+    assert.equal(env.CONDUCTOR_WORK_MANAGER_DATABASE, undefined)
+    assert.throws(() => automationCommand(enabled, 'work', ['inspect'], saved), /Configure workManager/)
+  } finally { await rm(root, { recursive: true, force: true }) }
+})
+
+test('a packaged Conductor uses installer paths and workspace-owned state', { skip: process.platform === 'win32' }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'aixand-conductor-config-'))
+  try {
+    const root = join(directory, 'runtime'), base = join(directory, 'workspace')
+    const dist = join(root, 'conductor/packages/orchestration/conversation/dist')
+    const input = { HOME: directory, AIXAND_LOCAL_HOME: base, SUITE_CONDUCTOR_CLI: '/developer/conductor.js' }
+    assert.equal(configuration(root, input).env.SUITE_CONDUCTOR_CLI, undefined)
+    await mkdir(dist, { recursive: true })
+    await writeFile(join(dist, 'cli.js'), '')
+    const { env } = configuration(root, input)
+    assert.equal(env.SUITE_CONDUCTOR_CLI, join(dist, 'cli.js'))
+    assert.equal(env.SUITE_CONDUCTOR_NODE, join(root, 'node/bin/node'))
+    assert.equal(env.SUITE_CONDUCTOR_CHAT_ROUTE, '1')
+    assert.equal(env.SUITE_CONDUCTOR_WORKFLOW_HOME, join(base, 'conductor-workflow'))
+    assert.equal(env.SUITE_CONDUCTOR_OPERATIONS_HOME, join(base, 'conductor-operations'))
+  } finally { await rm(directory, { recursive: true, force: true }) }
+})
+
 test('explicit enterprise CA certificates survive packaged service launches without accepting TLS bypasses', () => {
   const config = configuration('/runtime', { HOME: '/users/alice', NODE_EXTRA_CA_CERTS: '/certificates/company-ca.pem', NODE_TLS_REJECT_UNAUTHORIZED: '0' })
   assert.equal(config.env.NODE_EXTRA_CA_CERTS, '/certificates/company-ca.pem')
@@ -147,6 +197,52 @@ test('tool activation permits a shared daemon without a workspace receipt and pr
     await retainRuntimeReceipt(config, next)
     assert.deepEqual(JSON.parse(await readFile(path, 'utf8')), { ...receipt, identity: 'new' })
   } finally { await rm(base, { recursive: true, force: true }) }
+})
+
+test('stop recovers detached chat workers without stopping other clients of a shared daemon', { skip: process.platform !== 'linux' }, async () => {
+  const base = await mkdtemp(join(tmpdir(), 'aixand-stop-'))
+  const processes = []
+  try {
+    const uc = join(base, 'uc')
+    await writeFile(uc, '#!' + process.execPath + '\nconsole.log(JSON.stringify({accepting_connections:false}))\n', { mode: 0o700 })
+    const venv = join(base, 'venv')
+    execFileSync('python3', ['-m', 'venv', '--without-pip', venv])
+    const site = execFileSync(join(venv, 'bin/python'), ['-c', 'import site; print(site.getsitepackages()[0])'], { encoding: 'utf8' }).trim()
+    await mkdir(join(site, 'conversation_manager'))
+    await writeFile(join(site, 'conversation_manager/worker.py'), 'import time\ntime.sleep(120)\n')
+    const env = {
+      UNDERCURRENT_HOME: join(base, 'shared-uc'),
+      AGENTS_STATE_DIR: join(base, 'chats'),
+      AIXAND_AUTH_DATABASE: join(base, 'auth/auth.db'),
+    }
+    const launch = async (variables, sdkWorker = true) => {
+      const program = sdkWorker ? join(venv, 'bin/python') : process.execPath
+      const args = sdkWorker ? ['-I', '-B', '-m', 'conversation_manager.worker'] : ['-e', 'setInterval(() => {}, 1000)']
+      const child = spawn(program, args, {
+        env: variables, detached: true, stdio: 'ignore',
+      })
+      const exited = once(child, 'exit')
+      processes.push({ child, exited })
+      await once(child, 'spawn')
+      return { child, exited }
+    }
+    const worker = await launch(env)
+    const foreign = await Promise.all([
+      launch({ ...env, AGENTS_STATE_DIR: join(base, 'foreign-chats') }),
+      launch({ ...env, AIXAND_AUTH_DATABASE: join(base, 'foreign-auth.db') }),
+      launch({ ...env, UNDERCURRENT_HOME: join(base, 'foreign-uc') }),
+      launch({ ...env, AIXAND_LOCAL_HOME: base }, false),
+    ])
+    const config = { base, server: base, tools: { uc }, env, plan: { undercurrent: { owned: false } } }
+    assert.equal((await stop(config)).stopped, true)
+    assert.deepEqual(await worker.exited, [null, 'SIGTERM'])
+    assert.equal((await stop(config)).stopped, true)
+    for (const { child } of foreign) process.kill(child.pid, 0)
+  } finally {
+    for (const { child } of processes) child.kill('SIGKILL')
+    await Promise.all(processes.map(({ exited }) => exited))
+    await rm(base, { recursive: true, force: true })
+  }
 })
 
 

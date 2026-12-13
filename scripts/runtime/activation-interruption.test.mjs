@@ -2,12 +2,15 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
+import { createInterface } from 'node:readline'
 import { mkdtemp, readFile, writeFile, rm, rmdir, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { withRequestLock, reserveActivation, claimActivation, withActivationAccess, completeActivation } from './activation.mjs'
 
 const moduleUrl = new URL('./activation.mjs', import.meta.url).href
+const serverUrl = new URL('./server-cli.mjs', import.meta.url).href
 async function fixture(t) {
   const base = await mkdtemp(join(tmpdir(), 'activation-interruption-'))
   t.after(() => rm(base, { recursive: true, force: true }))
@@ -40,6 +43,67 @@ async function heldChild(t, base, mode) {
   })
   return async () => { const exited = once(child, 'exit'); child.kill('SIGKILL'); assert.deepEqual(await exited, [null, 'SIGKILL']) }
 }
+
+test('attached Server releases activation locks after signals during startup and shutdown',
+  { skip: process.platform === 'win32', timeout: 15000 }, async t => {
+    const base = await fixture(t)
+    const script = `
+      import fs from 'node:fs/promises';
+      import { once } from 'node:events';
+      import { syncBuiltinESMExports } from 'node:module';
+      const [base] = process.argv.slice(1);
+      const mkdir = fs.mkdir;
+      let gate;
+      fs.mkdir = async (path, ...options) => {
+        const result = await mkdir(path, ...options);
+        if (gate && path.endsWith('.arbitration')) {
+          const release = once(process.stdin, 'data');
+          process.stdout.write(gate + '\\n');
+          gate = null;
+          await release;
+        }
+        return result;
+      };
+      syncBuiltinESMExports();
+      const { withActivationAccess } = await import(${JSON.stringify(moduleUrl)});
+      const { runAttached } = await import(${JSON.stringify(serverUrl)});
+      await runAttached(async () => ({ base, address: 'fixture' }), {
+        start: async () => {
+          gate = 'startup';
+          await withActivationAccess(base, null, async () => {});
+        },
+        status: () => { throw new Error('Shutdown was requested during startup'); },
+        stop: async () => {
+          gate = 'shutdown';
+          return withActivationAccess(base, null, async () => ({ stopped: true }));
+        },
+      });
+      process.stdin.pause();
+    `
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script, base], { stdio: ['pipe', 'pipe', 'inherit'] })
+    const exited = once(child, 'exit')
+    t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL') })
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
+    async function signalAt(phase) {
+      while (true) {
+        const line = await lines.next()
+        assert.equal(line.done, false, `Server exited before reaching ${phase}`)
+        if (line.value === phase) break
+      }
+      assert.equal(child.kill('SIGTERM'), true)
+      await delay(50)
+      assert.equal(child.signalCode, null)
+      child.stdin.write('continue\n')
+    }
+    await signalAt('startup')
+    await signalAt('shutdown')
+    child.stdin.end()
+    assert.deepEqual(await exited, [0, null])
+    const lock = join(base, 'updates/.activation-lock')
+    await assert.rejects(stat(lock), { code: 'ENOENT' })
+    await assert.rejects(stat(lock + '.arbitration'), { code: 'ENOENT' })
+    assert.equal(await withActivationAccess(base, null, () => 'next start admitted'), 'next start admitted')
+  })
 
 for (const kind of ['handoff', 'native', 'component']) test(`SIGKILL retains ${kind} reservation and denies startup and takeover`, { timeout: 15000 }, async t => {
   const base = await fixture(t), kill = await heldChild(t, base, kind)

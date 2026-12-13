@@ -19,7 +19,10 @@ from conversation_manager import ConversationError
 from orchestration_mcp.executions import ExecutionServices
 from orchestration_mcp.errors import OrchestrationError
 from chat_state import ACTIVE_TERMINALS, ChatState, database_path
+from application.behavior import ChatApprovals, decision_response
 from application.chat_titles import title_from_message
+from application.services.conductor_conversation import ChatDelegationNotifications, chat_activity, chat_delegation, chat_operation, chat_route
+from application.services.delegated_approvals import delegated_approvals
 from application.services.projects import Projects
 from application.services.spawn_access import SpawnAccess
 
@@ -167,12 +170,18 @@ def project_items(entries, items=None, limit=None):
             role = payload.get(
                 "role", "user" if kind == "message.input" else "assistant"
             )
+            # An after-turn queue receipt and the SDK prompt echo refer to
+            # the same new user message. Steering has its own input identity.
+            prompt = role == "user" and not payload.get("item_id") and (
+                kind == "message.delta"
+                or kind == "message.input" and payload.get("delivery") == "after_turn"
+            )
             key = (
                 str(turn)
                 + ":"
                 + str(
                     payload.get("item_id")
-                    or (event["event_id"] if kind == "message.input" else role)
+                    or (event["event_id"] if kind == "message.input" and not prompt else role)
                 )
             )
             item = items.setdefault(
@@ -189,7 +198,7 @@ def project_items(entries, items=None, limit=None):
                 ),
             )
             text = payload.get("text", "")
-            if kind == "message.completed":
+            if kind == "message.completed" or prompt:
                 item["text"] = text
             else:
                 item["text"] += text
@@ -264,6 +273,13 @@ class SuiteChats:
             self.db.execute(
                 "CREATE TABLE IF NOT EXISTS suite_sdk_operations (id TEXT PRIMARY KEY, intent TEXT NOT NULL, tool TEXT NOT NULL, arguments TEXT NOT NULL)"
             )
+            self.db.execute(
+                "CREATE TABLE IF NOT EXISTS suite_conductor_delegation_routes "
+                "(chat_id TEXT PRIMARY KEY, route TEXT NOT NULL)"
+            )
+        self.delegation_notifications = ChatDelegationNotifications(self)
+        from application.services.conductor_supervision import SuiteSupervision
+        self.supervision = SuiteSupervision(self)
         spec = importlib.util.spec_from_file_location(
             "suite_sdk_resources", Path(__file__).with_name("resources.py")
         )
@@ -283,12 +299,7 @@ class SuiteChats:
         self.spawn_access = SpawnAccess(self)
         from orchestration_mcp.codex_servers import CodexServerSettings
         self.codex_servers = CodexServerSettings(self.executions, self.output)
-        spec = importlib.util.spec_from_file_location(
-            "suite_sdk_behavior", Path(__file__).with_name("behavior.py")
-        )
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        self.approvals = module.ChatApprovals(self)
+        self.approvals = ChatApprovals(self)
         self.projects = Projects(self)
         spec = importlib.util.spec_from_file_location(
             "suite_sdk_workflows", Path(__file__).with_name("workflows.py")
@@ -402,6 +413,16 @@ class SuiteChats:
     async def call(self, name, args):
         if args.get('remote_route'):
             return checked(await self.remote_store().call(name, args))
+        identifier = args.get("_conductor_chat")
+        if identifier:
+            args = {key: value for key, value in args.items() if key != "_conductor_chat"}
+            if args.get("operation_id"):
+                record = self.get(identifier)
+                if record.get("sdkExecutionId") != args.get("conversation_id") or not record.get("conductor"):
+                    raise ConversationError("conflict", "The operation does not match the retained Suite chat")
+                return checked(await chat_operation(
+                    self.executions, record["conductor"], name, args["operation_id"], args,
+                ))
         return checked(await self.executions.execute(name, args))
 
     def cid(self, record):
@@ -415,6 +436,8 @@ class SuiteChats:
         args = {"conversation_id": record["sdkExecutionId"]}
         if record.get('deviceId'):
             args['remote_route'] = {key: record[key] for key in ('deviceId', 'deviceInstanceId', 'remoteSessionId')}
+        elif record.get("conductor"):
+            args["_conductor_chat"] = record["id"]
         return args
 
     async def index_history(self):
@@ -509,18 +532,38 @@ class SuiteChats:
                     raise ConversationError("history_unavailable", "Could not read saved provider history; retry after reconnecting")
                 break
         if "provider_items" in view:
+            items = view["provider_items"]
+            if getattr(self, "supervision", None):
+                items = self.supervision.public_history(record["id"], items)
             signature = (view['cursor'], view.get('unavailable'), view.get('reconcile_pending'))
             if getattr(self, 'search_index', None) and view.get('search_signature') != signature:
-                for offset in range(0, len(view['provider_items']), 8):
-                    self.search_index.retain(record, view['provider_items'][offset:offset + 8], order_start=offset + 1)
+                for offset in range(0, len(items), 8):
+                    self.search_index.retain(record, items[offset:offset + 8], order_start=offset + 1)
                     await asyncio.sleep(0)
                 view['search_signature'] = signature
-            return view["provider_items"]
+            return items
         result = list(view["items"].values())
+        if getattr(self, "supervision", None):
+            result = self.supervision.public_history(record["id"], result)
         if getattr(self, 'search_index', None) and view.get('search_cursor') != view['cursor']:
             self.search_index.retain(record, result)
             view['search_cursor'] = view['cursor']
         return result
+
+    def request_view(self, chat_id, request):
+        return dict(
+            requestId=request["request_id"],
+            autoApprovalError=self.approvals.errors.get((chat_id, request["request_id"])),
+            method=request.get("native_method")
+            if request.get("response_schema") is not None
+            else "conversation-manager/request",
+            params={
+                **(request.get("native") or {}).get("params", {}),
+                "kind": request["kind"],
+                "choices": request.get("choices", []),
+                **(request.get("payload") or {}),
+            },
+        )
 
     async def snapshot(self, identifier, *, watch=True):
         record = self.get(identifier)
@@ -562,6 +605,7 @@ class SuiteChats:
             else "ready",
             turnId=active.get("turn_id") if active else None,
             items=visible,
+            supervisionUpdates=await self.supervision.conversation_updates(record, items),
             historyTruncated=len(items) > len(visible),
             historyCursor=visible[0]["id"] if len(items) > len(visible) else None,
             historyUnavailable=self.history_views.get(identifier, {}).get("unavailable", False),
@@ -584,19 +628,7 @@ class SuiteChats:
                 ],
             },
             requests=[
-                dict(
-                    requestId=request["request_id"],
-                    autoApprovalError=self.approvals.errors.get((identifier, request["request_id"])),
-                    method=request.get("native_method")
-                    if request.get("response_schema") is not None
-                    else "conversation-manager/request",
-                    params={
-                        **(request.get("native") or {}).get("params", {}),
-                        "kind": request["kind"],
-                        "choices": request.get("choices", []),
-                        **(request.get("payload") or {}),
-                    },
-                )
+                self.request_view(identifier, request)
                 for request in state.get("requests", [])
             ],
         )
@@ -885,6 +917,9 @@ class SuiteChats:
             )
             if credential:
                 record["claudeCredentialId"] = credential["id"]
+            route = chat_route(self.executions, self.state.path)
+            if route:
+                record["conductor"] = route
             self.save(record)
         if record.get("suiteToolsRequested"):
             try:
@@ -904,31 +939,38 @@ class SuiteChats:
             )
         if record["provider"] in NATIVE_AUTH_CHAT_PROVIDERS:
             settings["access"] = {"permission_mode": "ask"}
-        operation = await self.executions.execute(
-            "start_conversation",
-            dict(
-                provider=record["provider"],
-                environment_id=record["environmentId"],
-                cwd=record["cwd"],
-                settings=settings,
-                operation_id=record["startupOperation"],
-            ),
+        launch = dict(
+            provider=record["provider"], environment_id=record["environmentId"],
+            cwd=record["cwd"], settings=settings, operation_id=record["startupOperation"],
+        )
+        options = {
             **({"claude_credential_id": record["claudeCredentialId"]} if record["provider"] == "claude" else {}),
             **({"copilot_chat": True} if record["provider"] == "copilot" else {}),
             **({"antigravity_chat": True} if record["provider"] == "antigravity" else {}),
-        )
-        record.update(
-            startupStatus=operation["status"],
-            sdkExecutionId=operation["child_operation_id"],
-            status="ready"
-            if operation["status"] == "completed"
-            else operation["status"],
-        )
-        self.save(record)
+        }
+        if record.get("conductor"):
+            operation = await chat_operation(
+                self.executions, record["conductor"], "start_conversation", record["startupOperation"], launch, **options,
+            )
+        else:
+            operation = await self.executions.execute("start_conversation", launch, **options)
+        self.record_startup(record, operation)
         checked(operation)
         snapshot = await self.snapshot(key)
         self.output(dict(type="chat-created", chat=snapshot))
         return snapshot
+
+    def record_startup(self, record, operation):
+        status = operation["status"]
+        execution_id = operation["child_operation_id"]
+        if status == "completed":
+            execution_id = (operation.get("result") or {}).get("conversation_id", execution_id)
+        record.update(
+            startupStatus=status,
+            sdkExecutionId=execution_id,
+            status="ready" if status == "completed" else status,
+        )
+        self.save(record)
 
     def command_output(self, record, args, result):
         if "title" in result:
@@ -1245,6 +1287,8 @@ class SuiteChats:
         return self.project_comparisons
 
     async def execute(self, op, args):
+        if op.startswith("command-"):
+            return await self.supervision.execute(op, args)
         if op.startswith("connect-"):
             devices = self.connect_store()
             if devices is None:
@@ -1301,6 +1345,12 @@ class SuiteChats:
             self.search_index.start(self.index_history)
         if op == 'chat-search':
             return await self.search_index.search(args)
+        if op == "chat-activity":
+            return await chat_activity(self, args)
+        if op == "chat-delegation":
+            return await chat_delegation(self, args)
+        if op == "chat-delegated-approvals":
+            return await delegated_approvals(self, args)
         if op in ("chat-background", "chat-background-agent", "chat-background-process"):
             # Slow provider inspection must not hold the chat's mutation lock.
             return await self._execute(op, args)
@@ -1325,7 +1375,7 @@ class SuiteChats:
             return self.approvals.set(args)
         if op.startswith("project-"):
             return await self.projects.execute(op, args)
-        if op in {"chat-workflow-runs", "chat-workflow-open", "chat-workflow-list", "chat-workflow-status",
+        if op in {"chat-workflow-prepare", "chat-workflow-runs", "chat-workflow-open", "chat-workflow-list", "chat-workflow-status",
                   "chat-workflow-cancel", "chat-workflow-resume", "chat-workflow-hold", "chat-workflow-release", "workflow-run-action"}:
             return await self.workflows.execute(op, args)
         if op == "chat-create":
@@ -1437,7 +1487,12 @@ class SuiteChats:
                 raise ConversationError("unsupported", "Unsupported Suite operation: " + op)
             if record.get("startupStatus") != "completed":
                 raise ConversationError("conflict", "Only a confirmed conversation can be resumed")
-            await self.executions.reconnect_conversation(record["sdkExecutionId"], operation_id=args["key"])
+            if record.get("conductor"):
+                await self.call("resume_conversation", {
+                    **self.cid(record), "operation_id": "suite:chat-backend-resume:" + args["key"],
+                })
+            else:
+                await self.executions.reconnect_conversation(record["sdkExecutionId"], operation_id=args["key"])
             return await self.snapshot(record["id"])
         if op == "chat-open":
             retained = {}
@@ -1552,9 +1607,7 @@ class SuiteChats:
             )
         elif op == "chat-answer":
             response = args.get("response")
-            if response is not None:
-                pass
-            elif "answers" in args:
+            if response is None:
                 pending = next(
                     (
                         request
@@ -1565,16 +1618,15 @@ class SuiteChats:
                 )
                 if not pending:
                     raise ConversationError("conflict", "Request is no longer pending")
-                answers = args["answers"]
-                if pending.get("native_method") == "item/tool/requestUserInput":
-                    answers = {
-                        key: {"answers": [value]} for key, value in answers.items()
-                    }
-                response = {"native_result": {"answers": answers}}
-            else:
-                response = {
-                    "native_result": {"decision": args.get("decision", "decline")}
-                }
+                if "answers" in args:
+                    answers = args["answers"]
+                    if pending.get("native_method") == "item/tool/requestUserInput":
+                        answers = {
+                            key: {"answers": [value]} for key, value in answers.items()
+                        }
+                    response = {"native_result": {"answers": answers}}
+                else:
+                    response = decision_response(pending, args.get("decision", "decline"))
             mutation = (
                 "answer_conversation_request",
                 dict(request_id=args["requestId"], response=response),
@@ -1658,6 +1710,16 @@ class SuiteChats:
     async def creation_status(self, record):
         if record.get("startupStatus") != "completed" and record.get('deviceId'):
             await self.remote_store().reconcile_creation(record)
+        elif record.get("startupStatus") != "completed" and record.get("conductor"):
+            try:
+                operation = await chat_operation(
+                    self.executions, record["conductor"], "start_conversation", record["startupOperation"],
+                )
+            except ConversationError as error:
+                if error.code != "not_found":
+                    raise
+            else:
+                self.record_startup(record, operation)
         elif record.get("startupStatus") != "completed" and record.get("sdkExecutionId"):
             evidence = await self.executions.execute(
                 "inspect_execution_operation",
@@ -1665,12 +1727,7 @@ class SuiteChats:
             )
             operation = evidence["operation"]
             if operation["status"] == "completed":
-                record.update(
-                    startupStatus="completed",
-                    sdkExecutionId=operation["result"]["conversation_id"],
-                    status="ready",
-                )
-                self.save(record)
+                self.record_startup(record, operation)
         return dict(
             requestId=record["id"],
             state={"completed": "created", "pending": "creating"}.get(
@@ -1681,6 +1738,8 @@ class SuiteChats:
         )
 
     async def restore(self):
+        self.delegation_notifications.start()
+        self.supervision.start()
         await self.tools.restore()
         query = "SELECT record FROM suite_sdk_chats ORDER BY rowid DESC"
         if not self.approvals.get()["autoApprove"]:
@@ -1692,6 +1751,8 @@ class SuiteChats:
 
     async def close(self):
         self.closing = True
+        await self.supervision.close()
+        await self.delegation_notifications.close()
         if self.project_comparisons is not None:
             await self.project_comparisons.close()
         if self.project_tests is not None:

@@ -14,14 +14,14 @@ const request = z.discriminatedUnion('action', [
   z.object({ action: z.literal('install'), confirmed: z.literal(true), revision: z.string().regex(/^[a-f0-9]{64}$/),
     restartConsent: z.literal(true), acceptedLicenses: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(640) }).strict(),
 ]);
-const productIds = ['undercurrent', 'runner', 'carrier', 'agent-manager', 'conversation-manager', 'mcp-manager', 'prompt-manager', 'skill-manager', 'orchestration-mcp'] as const;
+const productIds = ['undercurrent', 'runner', 'carrier', 'conductor', 'agent-manager', 'conversation-manager', 'mcp-manager', 'prompt-manager', 'skill-manager', 'orchestration-mcp'] as const;
 const productRequest = z.discriminatedUnion('action', [
   z.object({ action: z.literal('restore'), confirmed: z.literal(true), revision: z.string().regex(/^[a-f0-9]{64}$/),
     restartConsent: z.literal(true), acceptedLicenses: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(288) }).strict(),
   z.object({ action: z.literal('restore-plan') }).strict(),
   z.object({ action: z.literal('check') }).strict(),
   z.object({ action: z.enum(['plan', 'download']),
-    products: z.array(z.enum(productIds)).min(1).max(9).refine(ids => new Set(ids).size === ids.length).optional(),
+    products: z.array(z.enum(productIds)).min(1).max(productIds.length).refine(ids => new Set(ids).size === ids.length).optional(),
     releases: z.partialRecord(z.enum(productIds), z.string().regex(/^[a-f0-9]{64}$/))
       .refine(value => Object.keys(value).length > 0).optional(),
   }).strict().refine(value => !(value.products && value.releases)),

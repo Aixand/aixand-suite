@@ -238,7 +238,7 @@ export class AgentsGateway
       .ready()
       .then(() => {
         authenticated = true;
-        send({ type: 'ready', capabilities: { backgroundActivity: true } });
+        send({ type: 'ready', capabilities: { backgroundActivity: true, delegatedApprovals: true } });
       })
       .catch((error: unknown) => {
         send({

@@ -35,5 +35,10 @@ test('offline product signing creates verifiable feeds and refuses unqualified p
       checks: { upgrade: true, restart: true, dataRetained: true } }))
     await assert.rejects(prepareProductFeed({ ...descriptor, products: [{ id: 'carrier', qualification, compatibleBuilds }] },
       key, join(root, 'carrier-rejected')), /retained messages and delivery/)
+    await writeFile(qualification, JSON.stringify({ schema: 1, kind: 'product-update-qualification',
+      verified: true, product: 'conductor', target: descriptor.target, compatibleBuilds,
+      checks: { upgrade: true, restart: true, dataRetained: true } }))
+    await assert.rejects(prepareProductFeed({ ...descriptor, products: [{ id: 'conductor', qualification, compatibleBuilds }] },
+      key, join(root, 'conductor-rejected')), /native runtime selection and workflow recovery/)
   } finally { await rm(root, { recursive: true, force: true }) }
 })

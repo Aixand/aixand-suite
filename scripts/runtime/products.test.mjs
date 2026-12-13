@@ -10,6 +10,7 @@ import { saveInstallationPlan } from './installation-plan.mjs'
 import { configuration, setup } from './runtime.mjs'
 import { reserveActivation } from './activation.mjs'
 import { productObjectPath, productSelectionPath } from './product-selection.mjs'
+import { automationCommand } from './server-automation.mjs'
 
 const hash = value => createHash('sha256').update(value).digest('hex')
 
@@ -59,6 +60,43 @@ test('product selections reject unknown products and redirected immutable object
     assert.throws(() => productLocation(f.root, f.input, f.base), /not included/)
   } finally { await f.cleanup() }
 })
+
+test('an independently updated Conductor supplies one runtime for Chat, Workflow and Automation', { skip: process.platform !== 'linux' }, async () => {
+  const f = await fixture('isolated')
+  try {
+    f.catalog.assemblies.push({ id: 'conductor', artifact: 'artifacts/conductor', licenses: [],
+      products: { conductor: { version: '1', release: hash('conductor'), commands: ['conductor'] } } })
+    const bytes = JSON.stringify(f.catalog)
+    await writeFile(join(f.root, 'products/catalog.json'), bytes)
+    await writeFile(join(f.root, 'manifest.json'), JSON.stringify({ role: 'server', installation: {
+      schema: 1, edition: 'distributed', role: 'server', catalogSha256: hash(bytes),
+    } }))
+    assert.equal(configuration(f.root, { ...f.input, AIXAND_LOCAL_HOME: f.base }).conductorRoot, undefined)
+    const updated = await selectUpdatedProduct(f, 'conductor')
+    const { prefix } = productLocation(f.root, f.input, f.base)
+    const products = Object.fromEntries(f.catalog.assemblies.flatMap(row => Object.entries(row.products).map(([id, product]) => [id, { product }])))
+    const payload = 'payloads/conductor/verified-release'
+    const installed = join(prefix, payload, 'runtime')
+    const conversation = join(installed, 'packages/orchestration/conversation/dist')
+    await mkdir(conversation, { recursive: true })
+    await writeFile(join(conversation, 'cli.js'), '')
+    products.conductor = { product: updated.product, payload }
+    const receipt = join(prefix, 'installation-receipt.json')
+    const save = () => writeFile(receipt, JSON.stringify({ schema: 2, scope: 'private', owner: 'aixand-suite', products }))
+    await save()
+    await writeFile(join(f.base, 'config/automation.json'), JSON.stringify({ schema: 1, irCli: process.execPath }))
+    const config = configuration(f.root, { ...f.input, AIXAND_LOCAL_HOME: f.base })
+    assert.equal(config.conductorRoot, installed)
+    assert.equal(config.env.SUITE_CONDUCTOR_CLI, join(conversation, 'cli.js'))
+    assert.equal(config.env.SUITE_CONDUCTOR_WORKFLOW_MODULE, join(installed, 'packages/orchestration/workflows/dist/local.js'))
+    assert.equal(automationCommand(config, 'automation', ['check'], config.env).args[0],
+      join(installed, 'packages/orchestration/automation-host/dist/cli.js'))
+    products.conductor.payload = 'payloads/carrier/verified-release'
+    await save()
+    assert.throws(() => installedProductTools(f.root, f.input, f.base), /Invalid installed Conductor payload path/)
+  } finally { await f.cleanup() }
+})
+
 async function fixture(mode = 'shared') {
   const temporary = await mkdtemp(join(tmpdir(), 'product-state-'))
   const root = join(temporary, 'app'), base = join(temporary, 'state'), home = join(temporary, 'home')

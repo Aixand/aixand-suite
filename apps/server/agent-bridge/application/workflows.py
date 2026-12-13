@@ -5,6 +5,7 @@ import json
 import os
 
 from conversation_manager import ConversationError
+from orchestration_mcp.errors import OrchestrationError
 from orchestration_mcp.optional import available, require
 
 
@@ -16,6 +17,13 @@ class SuiteWorkflows:
     def runner(self):
         return (self.runner_factory or require('runner').Client)(
             home=getattr(self.chats.adapter, 'runner_home', None) or os.environ.get('WORKFLOW_RUNNER_HOME') or os.environ.get('RUNNER_HOME'), timeout=2)
+
+    async def runner_available(self):
+        try:
+            health = await asyncio.to_thread(lambda: self.runner().health())
+        except (OrchestrationError, OSError, RuntimeError, ValueError):
+            return False
+        return isinstance(health, dict) and health.get("service") == "runner" and health.get("protocol") == 1
 
     def records(self):
         rows = []
@@ -66,6 +74,12 @@ class SuiteWorkflows:
             state = 'completed' if values and all(value == 'completed' for value in values) else 'failed' if 'failed' in values else 'running' if any(value in ('claimed', 'running', 'starting') for value in values) else 'uncertain' if 'uncertain' in values else 'pending'
             steps.append(dict(id=step['id'], title=step.get('title', step['id']), dependsOn=step.get('depends_on', []), state=state))
         error = job.get('error') or record.get('error')
+        delivery = record.get('delivery') or result.get('delivery')
+        if not delivery and identifier and hasattr(self.chats, 'tools'):
+            backend = self.chats.tools.backend
+            host = backend.workflow_adapter if backend else None
+            if host is not None and hasattr(host, 'publication'):
+                delivery = host.publication(identifier)
         return dict(key=key, id=identifier, originChatId=origin, projectId=project_id,
             project=record.get('project') or (project['name'] if project else 'Workflow'),
             title=record.get('title') or workflow.get('name', 'Workflow'), state=job.get('state') or record.get('state', 'uncertain'),
@@ -75,7 +89,7 @@ class SuiteWorkflows:
             steps=steps, executionWorkflow=deepcopy(workflow), canvas=deepcopy(canvas), namespace=metadata.get('suite_namespace', key),
             workflowId=metadata.get('workflowId'), parentJobId=metadata.get('parent_job_id'),
             accepted=bool(identifier), url='#/workflows/runs/' + str(identifier or key), deliveryStep=workflow.get('delivery_step'),
-            delivery=record.get('delivery') or result.get('delivery'), error=error.get('message') if isinstance(error, dict) else error)
+            delivery=delivery, error=error.get('message') if isinstance(error, dict) else error)
 
     async def listing(self, offset=0, limit=20):
         records = self.records()
@@ -135,6 +149,13 @@ class SuiteWorkflows:
         return view
 
     async def execute(self, op, args):
+        if op == 'chat-workflow-prepare':
+            async with self.chats.tools.lock:
+                await self.chats.tools.prepare_base()
+            backend = self.chats.tools.backend
+            if backend is None or backend.workflow_socket is None:
+                raise ConversationError('unsupported', 'Suite project workflow effects are unavailable.')
+            return await backend.workflow_adapter.prepare_graph(args)
         if op == 'chat-workflow-runs':
             return await self.listing(args.get('offset', 0), args.get('limit', 20))
         if op == 'chat-workflow-list':

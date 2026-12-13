@@ -32,6 +32,23 @@ class ApprovalResponseTests(unittest.TestCase):
             {'kind': 'reject_once', 'optionId': 'no'}, {'kind': 'allow_once', 'optionId': 'opaque-allow-id'}]})
         self.assertEqual(response, {'outcome': 'selected', 'option_id': 'opaque-allow-id'})
 
+    def test_manual_native_approvals_use_the_owning_methods_response(self):
+        mcp = {'native_method': 'mcpServer/elicitation/request', 'kind': 'native',
+               'native': {'params': {'mode': 'form', '_meta': {'codex_approval_kind': 'mcp_tool_call'},
+                                     'requestedSchema': {'type': 'object'}}}}
+        permissions = {'native_method': 'item/permissions/requestApproval', 'kind': 'native',
+                       'native': {'params': {'permissions': {'network': {'enabled': True}}}}}
+        self.assertTrue(behavior.is_permission_request(mcp))
+        self.assertEqual(behavior.decision_response(mcp, 'accept'), {
+            'native_result': {'action': 'accept', 'content': {}},
+        })
+        self.assertEqual(behavior.decision_response(mcp, 'decline'), {
+            'native_result': {'action': 'decline'},
+        })
+        self.assertEqual(behavior.decision_response(permissions, 'decline'), {
+            'native_result': {'permissions': {}, 'scope': 'turn'},
+        })
+
     def test_questions_unknown_requests_and_persistent_grants_need_a_user(self):
         for request in (
             {'kind': 'user_input'}, {'native_method': 'unknown/request'},

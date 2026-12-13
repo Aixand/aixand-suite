@@ -5,6 +5,7 @@ type Connection = { socket: WebSocketRoute; kind: string; closed: boolean; ready
 
 async function fixture(page: Page, hold = new Set<string>()) {
   let authenticated = true
+  let authUnavailable = false
   let checks = 0
   const failures = new Set<string>()
   const connections: Connection[] = []
@@ -20,6 +21,7 @@ async function fixture(page: Page, hold = new Set<string>()) {
     }
     if (path.endsWith('/status')) return route.fulfill({ json: { state: 'configured' } })
     checks++
+    if (authUnavailable) return route.fulfill({ status: 503, json: { message: 'Server restarting' } })
     return route.fulfill({ status: authenticated ? 200 : 401, json: authenticated
       ? { authenticated: true, csrfToken: 'isolated-recovery', expiresAt: Date.now() + 3600000 }
       : { message: 'Sign in required' } })
@@ -84,6 +86,7 @@ async function fixture(page: Page, hold = new Set<string>()) {
     ready: (kind: string) => connections.filter((connection) => connection.kind === kind).forEach(ready),
     close, dropInput: () => { dropInput = true },
     expire: () => { authenticated = false },
+    setAuthUnavailable: (unavailable: boolean) => { authUnavailable = unavailable },
   }
 }
 
@@ -206,6 +209,73 @@ test('three failed browser reconnects stop retrying and offer a manual retry at 
   expect(f.commands.filter(command => ['chat-create', 'chat-send', 'chat-steer', 'chat-queue'].includes(command.op))).toEqual([])
 })
 
+test('Client reconnects through its native transport after a Server restart exceeds seven seconds', async ({ page }) => {
+  await page.addInitScript(() => {
+    type NativeArgs = {
+      id: string; path: string; data: string; close: boolean
+      events: { onmessage: (event: object) => void }
+      request: { path: string; method: string; headers: [string, string][]; body: number[] | null }
+    }
+    const sockets = new Map<string, WebSocket>()
+    Object.assign(window, {
+      __AIXAND_CLIENT__: true,
+      __AIXAND_CONNECTION__: 1,
+      __TAURI__: { core: {
+        Channel: class { onmessage = (_event: object) => {} },
+        async invoke(command: string, args: NativeArgs) {
+          if (command === 'client_request') {
+            const { path, method, headers, body } = args.request
+            const response = await fetch(path, { method, headers, ...(body && { body: new Uint8Array(body) }) })
+            return { status: response.status, headers: [...response.headers], body: [...new Uint8Array(await response.arrayBuffer())] }
+          }
+          if (command === 'client_socket_open') {
+            const url = new URL(args.path, location.href)
+            url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
+            const socket = new WebSocket(url)
+            sockets.set(args.id, socket)
+            socket.onopen = () => args.events.onmessage({ type: 'open' })
+            socket.onmessage = ({ data }) => args.events.onmessage({ type: 'message', data })
+            socket.onclose = ({ code, reason }) => {
+              sockets.delete(args.id)
+              args.events.onmessage({ type: 'close', code, reason })
+            }
+            return
+          }
+          const socket = sockets.get(args.id)
+          if (args.close) socket?.close()
+          else socket?.send(args.data)
+        },
+      } },
+    })
+  })
+  const f = await fixture(page)
+  await page.goto('/#/chat')
+  const input = page.getByRole('textbox', { name: 'Instructions', exact: true })
+  await input.fill('Draft held through the Server restart')
+  await expect.poll(() => f.commands.some(command => command.kind === 'agents' && command.op === 'catalog')).toBe(true)
+  await freeze(page)
+  const before = f.count('agents')
+  f.failures.add('agents')
+  f.setAuthUnavailable(true)
+  f.close(f.active('agents'))
+  const checksBefore = f.checks()
+  await page.evaluate(() => window.dispatchEvent(new Event('aixand-auth-check')))
+  await expect.poll(f.checks).toBeGreaterThan(checksBefore)
+  for (const [index, delay] of [1000, 2000, 4000].entries()) {
+    await page.clock.runFor(delay)
+    await expect.poll(() => f.count('agents')).toBe(before + index + 1)
+  }
+  await page.clock.runFor(4000)
+  await expect(input).toHaveValue('Draft held through the Server restart')
+  f.failures.delete('agents')
+  f.setAuthUnavailable(false)
+  await page.clock.runFor(4000)
+  await expect.poll(() => f.count('agents')).toBe(before + 4)
+  await expect.poll(() => f.active('agents')?.commands.some(command => command.op === 'catalog')).toBe(true)
+  await expect(input).toHaveValue('Draft held through the Server restart')
+  expect(f.commands.filter(command => ['chat-create', 'chat-send', 'chat-steer', 'chat-queue'].includes(command.op))).toEqual([])
+})
+
 test('explicit disconnect and sign-out cancel automatic retries', async ({ page }) => {
   const f = await fixture(page)
   await page.goto('/#/agents')
@@ -273,6 +343,7 @@ test('an expired session stops reconnection and returns to sign-in', async ({ pa
 test('terminal recovery reattaches the existing shell without replaying pending input', async ({ page }) => {
   const f = await fixture(page)
   await page.goto('/#/terminals')
+  await page.getByRole('button', { name: 'Others', exact: true, expanded: false }).click()
   await page.getByRole('button', { name: 'development running', exact: true }).click()
   const pane = page.getByRole('region', { name: 'Terminal development', exact: true })
   await expect(pane.locator('.tile-indicator')).toHaveClass(/is-live/)

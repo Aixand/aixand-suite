@@ -40,6 +40,14 @@ The model considers every state except queued/running settled. Uncertain is ther
 
 Startup converts running resumable work to queued and running nonresumable work to uncertain. It retains old attempt identity as evidence; the next claim creates a new attempt ID while keeping the job/effect identities. Queued work and settled results survive startup. `resume` first checks the effective submission's resumability and then accepts only an uncertain job, emitting `reconcile_requested`.
 
+Graph chat operations retain a terminal report in the job checkpoint before acknowledging it at the effect host. A recovering operation with a saved report retries the acknowledgment on the original job and step IDs. Success becomes available to dependents after acknowledgment and output publication. An unconfirmed acknowledgment outside cancellation keeps the outcome uncertain. Once the outputs are published, the checkpoint retains the published result and drops the temporary report.
+
+A resumable graph also saves a terminal execution failure before cancelling remaining effects or publishing its failure notice. If that cleanup or delivery is unconfirmed, explicit reconciliation repeats those operations for the original job. It does not dispatch the failed graph or let cancellation of a sibling replace the original failure.
+
+Opted-in graph bindings save new attempt ordinals only after confirmed rejection before admission. A lost reply keeps the original attempt and effect identities. Explicit resume reconciles those identities. [Binding retry policy](plans.md#binding-retry-policy-v1)
+
+A composed parent parked at a human wait keeps its body result and releases its worker slot. Restart preserves the exact prompt, assigned responder, and deadline. Runner admits the child after approval. Rejection and expiry fail the parent before admission. Cancellation and replies serialize against the same wait, and a recorded response remains inspectable after the parent settles.
+
 ## Cancellation and shutdown
 
 `cancel` durably sets intent before signaling the selected live token. An unstarted queued job becomes cancelled immediately. A resumable queued job with a previous attempt stays queued so cleanup can execute; cancelling an uncertain resumable job likewise queues it. `cancel_key` additionally records a permanent tombstone that prevents late acceptance under that key.

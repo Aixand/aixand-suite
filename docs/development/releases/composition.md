@@ -82,6 +82,18 @@ Pin that Connect component in the composition lock. The three downloads travel
 with the component and appear in **Settings → Devices → Add device →
 Companion setup** on the installed Suite host.
 
+The Linux native installer builder also accepts a directory of reviewed
+platform archives with `--managed-connect-archives`. Give it the same three
+filenames and `SHA256SUMS`. This build input permits independently qualified
+companion versions by platform and validates each archive's checksum and target.
+
+For a local Server build with bundled Conductor, pass the link-free runtime
+from Conductor's `scripts/runtime/package-suite.py` with
+`--conductor-runtime`. Use a product kit qualified for the intended host.
+The bundled local Chat and workflow routes use the installed package and the
+selected Suite workspace. Workspace runtime settings can retain previously
+selected execution paths.
+
 **Assemble pinned product composition** reads a committed
 `release/compositions/*.json` recipe. It has `{schema: 1, runtime, composition}`.
 `runtime` holds the exact GitHub runtime archive `url` and `sha256`.

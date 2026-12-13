@@ -10,7 +10,7 @@ import { homedir } from 'node:os'
 import { configuration, stop, status } from './runtime.mjs'
 import { binary, nodePath, inside, addUserPath, removeUserPath } from './platform.mjs'
 import { question, parseOptions, instanceEnvironment, cleanup } from './server-cli.mjs'
-import { startup } from './server-startup.mjs'
+import { refreshLinuxStartup, startup } from './server-startup.mjs'
 import { choose, confirm, color } from './terminal-ui.mjs'
 import { componentInventory, applicationAt } from './component-inventory.mjs'
 
@@ -229,6 +229,7 @@ export async function install(destination, options = {}, input = process.env) {
     await writeFile(recordPath + '.new', JSON.stringify(record, null, 2) + '\n', { mode: 0o600 })
     await rename(recordPath + '.new', recordPath)
     const command = await registerCommand(target, input)
+    if (previous) await refreshLinuxStartup({ ...config, root: join(target, 'runtime') })
     activated = true
     console.log('Server application installed: ' + target)
     console.log('Workspace: ' + config.base)

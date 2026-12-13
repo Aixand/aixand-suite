@@ -76,6 +76,25 @@ Upstream library updates do not silently replace dependencies inside an already
 published product: its canonical bundle remains frozen. Bump the owning product
 version when deliberately refreshing those bundled dependencies.
 
+## Standalone Conductor delivery
+
+Conductor publishes its own product version and native handoff. The first target
+is Linux x86-64 GNU. Use the Conductor release procedure to export an archive and
+matching installation verification. Collect that same handoff with
+`package-linux.py --conductor-product PATH`. The same handoff can extend a
+qualified nine-product kit with `package-products.py --base-kit KIT --conductor PATH`.
+
+After an immutable archive is published, the Suite dependency lock can pin it
+under `conductor` with its `version` and `assets` keyed by native target. Each
+asset records `filename`, `url`, `sha256`, `manifestSha256`, and
+`productRelease`. Product kit builds verify these identities before collecting
+the handoff. Suite keeps its existing product engine and release catalog.
+
+Qualify independent upgrades using the packaged Server and the previous
+Conductor release. The signer requires the selected runtime, a retained workflow
+receipt, and a fresh workflow after the restart. The catalog approves the exact
+Suite build and any required companion releases. [Signed delivery](delivery.md)
+
 Rootful Linux container builds restore ownership of their marked build staging
 tree to the invoking user before exporting baseline metadata. Rootless builds
 already have the correct ownership and skip this step. Ownership changes do not

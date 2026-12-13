@@ -215,7 +215,7 @@ export class AgentError extends Error {
 }
 
 export class AgentsConnection {
-  capabilities = { backgroundActivity: false }
+  capabilities = { backgroundActivity: false, delegatedApprovals: false }
   private socket: WebSocket
   private pending = new Map<
     string,
@@ -246,7 +246,10 @@ export class AgentsConnection {
         return
       }
       if (message.type === 'ready') {
-        this.capabilities = { backgroundActivity: message.capabilities?.backgroundActivity === true }
+        this.capabilities = {
+          backgroundActivity: message.capabilities?.backgroundActivity === true,
+          delegatedApprovals: message.capabilities?.delegatedApprovals === true,
+        }
         this.ready = true
         onReady()
         return

@@ -2,24 +2,29 @@ import { authFixture, fixtureCookie } from './auth-fixture.js';
 import { Test } from '@nestjs/testing';
 import type { INestApplication } from '@nestjs/common';
 import type { AddressInfo } from 'node:net';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve, delimiter } from 'node:path';
+import { createInterface } from 'node:readline';
 import { WebSocket } from 'ws';
 import { AppModule } from '../src/app.module.js';
 import { configureApp } from '../src/configure-app.js';
 
 const token = 'test-agent-workspace-key-at-least-32-characters';
 const origin = 'http://localhost:5186';
+const conductorRoot = process.env.AIXAND_TEST_CONDUCTOR_ROOT;
+const conductorTest = 'routes scoped Conductor conversations through the authenticated Suite gateway';
 describe('Agents SDK gateway', () => {
   let app: INestApplication;
   let url: string;
   let work: string;
   let cookie: string;
   let fixtureAuth: Awaited<ReturnType<typeof authFixture>>;
+  let conductorHost: ChildProcessWithoutNullStreams | undefined;
   const sockets: WebSocket[] = [];
   beforeEach(async (context) => {
+    const conductorEnvironment = { ...process.env };
     fixtureAuth = await authFixture();
     work = mkdtempSync(resolve(tmpdir(), 'aixand-agents-api-'));
     const preparedPython = resolve('../../workflow/ir/.venv/bin/python');
@@ -62,6 +67,36 @@ describe('Agents SDK gateway', () => {
       ),
     }))
       vi.stubEnv(key, value);
+    if (context.task.name === conductorTest && conductorRoot) {
+      const host = spawn(python, ['-B', resolve(conductorRoot, 'tests/fixtures/manager-host.py'), resolve('../..')], {
+        stdio: 'pipe',
+        env: conductorEnvironment,
+      });
+      conductorHost = host;
+      host.stderr.on('data', (data) => process.stderr.write(data));
+      const line = await new Promise<string>((resolveLine, reject) => {
+        const reader = createInterface({ input: host.stdout });
+        const timer = setTimeout(() => {
+          reader.close();
+          reject(new Error('Conductor fixture did not start'));
+        }, 5_000);
+        host.once('error', (error) => {
+          clearTimeout(timer);
+          reject(error);
+        });
+        reader.once('line', (value) => {
+          clearTimeout(timer);
+          reader.close();
+          resolveLine(value);
+        });
+      });
+      const { descriptor } = JSON.parse(line) as { descriptor: string };
+      vi.stubEnv('CONDUCTOR_MANAGER_DESCRIPTOR', descriptor);
+      vi.stubEnv('CONDUCTOR_STATE_DIR', resolve(work, 'conductor'));
+      vi.stubEnv('SUITE_CONDUCTOR_CLI', resolve(conductorRoot, 'packages/orchestration/conversation/dist/cli.js'));
+      vi.stubEnv('SUITE_CONDUCTOR_OPERATIONS_CLI', resolve(conductorRoot, 'packages/orchestration/operation-management/dist/cli.js'));
+      vi.stubEnv('SUITE_CONDUCTOR_NODE', process.execPath);
+    }
     const module = await Test.createTestingModule({
       imports: [AppModule],
     }).compile();
@@ -75,6 +110,17 @@ describe('Agents SDK gateway', () => {
     for (const socket of sockets) socket.terminate();
     sockets.length = 0;
     await app.close();
+    if (conductorHost) {
+      const host = conductorHost;
+      conductorHost = undefined;
+      if (host.exitCode === null && host.signalCode === null) {
+        await new Promise<void>((done) => {
+          const timer = setTimeout(() => host.kill('SIGTERM'), 5_000);
+          host.once('close', () => { clearTimeout(timer); done(); });
+          host.stdin.end();
+        });
+      }
+    }
     fixtureAuth.cleanup();
     vi.unstubAllEnvs();
     rmSync(work, { recursive: true, force: true });
@@ -147,6 +193,47 @@ describe('Agents SDK gateway', () => {
     expect(String(blocked.message)).toContain('Linked paths');
     expect((await request(connection, 'project-files-list', { projectId: crypto.randomUUID() })).type).toBe('error');
   });
+  it.skipIf(!conductorRoot)(conductorTest, async () => {
+    const first = await ready();
+    expect(await request(first, 'chat-activity', {
+      chatId: crypto.randomUUID(), action: 'list', query: { limit: 1 },
+    })).toMatchObject({ type: 'error', code: 'not_found' });
+    const project = await request(first, 'project-create', { name: 'Conductor workspace', path: work });
+    const projectId = (project.result as { id: string }).id;
+    expect(await request(first, 'conductor-conversation', {
+      projectId: crypto.randomUUID(),
+      command: { name: 'start', provider: 'codex', environmentId: 'fixture-env', operationId: 'outside' },
+    })).toMatchObject({ type: 'error', code: 'not_found' });
+    const start = {
+      name: 'start', provider: 'codex', environmentId: 'fixture-env', operationId: 'suite-e2e-start',
+    };
+    const started = await request(first, 'conductor-conversation', { projectId, command: start });
+    expect(started, JSON.stringify(started)).toMatchObject({ type: 'result', result: { status: 'completed' } });
+    const { conversationId } = started.result as { conversationId: string };
+    const send = {
+      name: 'send', operationId: 'suite-e2e-send', conversationId, text: 'Suite gateway fixture',
+    };
+    const sent = await request(first, 'conductor-conversation', { projectId, command: send });
+    expect(sent).toMatchObject({ type: 'result', result: { status: 'accepted' } });
+    const { turnId } = sent.result as { turnId: string };
+    first.socket.close();
+    const reopened = await ready();
+    const otherDirectory = resolve(work, 'other-project');
+    mkdirSync(otherDirectory);
+    const otherProject = await request(reopened, 'project-create', { name: 'Another workspace', path: otherDirectory });
+    expect(otherProject.type).toBe('result');
+    expect(await request(reopened, 'conductor-conversation', {
+      projectId: (otherProject.result as { id: string }).id, command: send,
+    })).toMatchObject({ type: 'error', code: 'not_found' });
+    const repeated = await request(reopened, 'conductor-conversation', { projectId, command: send });
+    expect(repeated.result).toEqual(sent.result);
+    await vi.waitFor(async () => {
+      const result = await request(reopened, 'conductor-conversation', {
+        projectId, command: { name: 'result', conversationId, turnId },
+      });
+      expect(result.result).toMatchObject({ final_text: 'Suite gateway fixture' });
+    });
+  }, 18_000);
   it('persists app approval settings and broadcasts them to authenticated browsers', async () => {
     const first = await ready();
     const second = await ready();

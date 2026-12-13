@@ -1,6 +1,7 @@
 //! Private transport adapter for the existing IR APIs. No workflow semantics
 //! or scheduling are implemented by the Web gateway.
 use aixand_ir::*;
+use aixand_ir_authoring::{Authoring, AuthoringError, Example, Operation};
 use aixand_ir_runner::*;
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
@@ -28,22 +29,19 @@ struct Command {
     args: Json,
 }
 struct Host {
-    catalogs: Vec<Catalog>,
-    registry: CatalogRegistry,
+    authoring: Authoring,
     sdk: Option<aixand_ir_aixand::Config>,
 }
 
 impl Host {
     fn load() -> Result<Self, Box<dyn std::error::Error>> {
-        let catalogs = if let Some(paths) = std::env::var_os("WORKFLOW_CATALOG_PATHS") {
-            std::env::split_paths(&paths)
+        let authoring = if let Some(paths) = std::env::var_os("WORKFLOW_CATALOG_PATHS") {
+            let catalogs = std::env::split_paths(&paths)
                 .map(|p| Ok(parse_catalog(&std::fs::read_to_string(p)?)?))
-                .collect::<Result<Vec<_>, Box<dyn std::error::Error>>>()?
+                .collect::<Result<Vec<_>, Box<dyn std::error::Error>>>()?;
+            Authoring::new(catalogs)?
         } else {
-            vec![
-                parse_catalog(AIXAND_CATALOG)?,
-                parse_catalog(VERIFIER_CATALOG)?,
-            ]
+            Authoring::bundled()?
         };
         let sdk = std::env::var_os("WORKFLOW_SDK_CONFIG")
             .map(|path| -> Result<_, Box<dyn std::error::Error>> {
@@ -56,72 +54,30 @@ impl Host {
             aixand_ir_aixand::Config::initialize_python(config)
                 .map_err(|failure| io::Error::other(failure.message))?;
         }
-        Ok(Self {
-            registry: CatalogRegistry::new(catalogs.clone())?,
-            catalogs,
-            sdk,
-        })
+        Ok(Self { authoring, sdk })
     }
     fn source<'a>(&self, args: &'a Json) -> Result<&'a str, Failure> {
         args["source"]
             .as_str()
             .ok_or_else(|| Failure::new("request", "Expected workflow source string"))
     }
-    fn validate(&self, source: &str) -> Json {
-        let workflow = match parse_workflow(source) {
-            Ok(workflow) => workflow,
-            Err(error) => return json!({"valid":false,"phase":"structural","diagnostics":error.0}),
-        };
-        let document = parse_json(source).expect("parsed source");
-        match validate_workflow(&workflow, &self.registry) {
-            Ok(warnings) => {
-                json!({"valid":true,"diagnostics":warnings,"document":document,
-                    "canonical":String::from_utf8(canonicalize(&document).expect("validated JSON")).expect("UTF8")})
-            }
-            Err(error) => {
-                json!({"valid":false,"phase":"semantic","diagnostics":error.0,"document":document})
-            }
-        }
+    fn author(&self, operation: Operation) -> Result<Json, Failure> {
+        self.authoring.execute(operation).map_err(authoring_failure)
+    }
+    fn validate(&self, source: &str) -> Result<Json, Failure> {
+        self.author(Operation::Validate {
+            source: source.into(),
+        })
     }
     fn references(&self, args: &Json) -> Result<Json, Failure> {
-        let workflow = parse_workflow(self.source(args)?)?;
-        let expected: Type = serde_json::from_value(args["expected"].clone())
-            .map_err(|e| Failure::new("type", e.to_string()))?;
-        validate_type(&expected, "expected")?;
-        let before = args["before"]
-            .as_u64()
-            .ok_or_else(|| Failure::new("request", "Expected sequence position"))?
-            as usize;
-        let mut candidates = vec![];
-        for (name, input) in &workflow.inputs {
-            collect_references(
-                &input.ty,
-                &expected,
-                json!({"kind":"ref","source":"input","name":name}),
-                format!("workflow.{name}"),
-                &mut candidates,
-                0,
-            );
-        }
-        let sequence = args["sequence"].as_str().unwrap_or("/body");
-        for step in visible_operations(&workflow, sequence, before)? {
-            if let Some(definition) = self
-                .registry
-                .resolve(step.identity().expect("visible operation"))
-            {
-                for (output, port) in &definition.outputs {
-                    collect_references(
-                        &port.ty,
-                        &expected,
-                        json!({"kind":"ref","source":"step","step":step.id(),"output":output}),
-                        format!("{}.{output}", step.id()),
-                        &mut candidates,
-                        0,
-                    );
-                }
-            }
-        }
-        Ok(json!(candidates))
+        self.authoring
+            .references(
+                self.source(args)?,
+                args["expected"].clone(),
+                args["before"].as_u64(),
+                args["sequence"].as_str().unwrap_or("/body"),
+            )
+            .map_err(authoring_failure)
     }
     async fn run(
         &self,
@@ -131,24 +87,26 @@ impl Host {
         cancellation: CancellationToken,
     ) -> Result<Json, Failure> {
         let workflow = parse_workflow(self.source(&args)?)?;
-        validate_workflow(&workflow, &self.registry)?;
+        let registry = self.authoring.registry();
+        validate_workflow(&workflow, registry)?;
         let mut bindings = BindingRegistry::default();
         aixand_ir_verifier::register(&mut bindings)?;
         let scope = Scope::new(CleanupPolicy::StopOwned);
         if let Some(config) = &self.sdk {
-            let mut labels = json!({"app":"aixand-suite","feature":"workflow","workflow.run_id":id});
+            let mut labels =
+                json!({"app":"aixand-suite","feature":"workflow","workflow.run_id":id});
             if let Some(name) = &workflow.name {
                 if name.len() <= 256 && !name.chars().any(char::is_control) {
                     labels["workflow.name"] = json!(name);
                 }
             }
-            let config = config.with_context(&json!({"labels":labels,"metadata":{"suite.execution_id":id}}))?;
+            let config = config
+                .with_context(&json!({"labels":labels,"metadata":{"suite.execution_id":id}}))?;
             let known = CatalogRegistry::new([parse_catalog(AIXAND_CATALOG)?])?;
             let selected = Catalog {
                 contract_version: "0.1".into(),
                 package: parse_catalog(AIXAND_CATALOG)?.package,
-                operations: self
-                    .registry
+                operations: registry
                     .definitions()
                     .filter(|d| known.resolve(&d.identity()).is_some())
                     .map(|d| d.as_ref().clone())
@@ -164,7 +122,7 @@ impl Host {
                 return Err(error);
             }
         }
-        Runner::new(self.registry.clone(), bindings)
+        Runner::new(registry.clone(), bindings)
             .with_observer(move |event| {
                 let event = match event {
                     Event::Prepared { warnings } => json!({"event":"prepared","warnings":warnings}),
@@ -190,50 +148,12 @@ impl Host {
             .await
     }
 }
-fn collect_references(
-    ty: &Type,
-    expected: &Type,
-    reference: Json,
-    label: String,
-    candidates: &mut Vec<Json>,
-    depth: usize,
-) {
-    if candidates.len() >= 1000 || depth > 12 {
-        return;
-    }
-    if compatible(ty, expected) {
-        candidates.push(json!({"label":label,"value":reference,"type":ty}));
-    }
-    if let Type::Object {
-        properties,
-        required,
-        nullable: false,
-        ..
-    } = ty
-    {
-        for (key, child) in properties {
-            if !required.contains(key) {
-                continue;
-            }
-            let mut next = reference.clone();
-            let mut path = next
-                .get("path")
-                .and_then(Json::as_array)
-                .cloned()
-                .unwrap_or_default();
-            path.push(json!(key));
-            next["path"] = json!(path);
-            collect_references(
-                child,
-                expected,
-                next,
-                format!("{label}.{key}"),
-                candidates,
-                depth + 1,
-            );
-        }
-    }
+fn authoring_failure(error: AuthoringError) -> Failure {
+    let mut failure = Failure::new(error.code, error.message);
+    failure.details = error.details.map(Box::new);
+    failure
 }
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let out = Arc::new(Mutex::new(io::stdout()));
@@ -275,20 +195,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let _ = task.await;
         }
         let result = match command.op.as_str() {
-            "catalogs" => Ok(json!({"catalogs":host.catalogs,"sdkConfigured":host.sdk.is_some()})),
-            "validate" => host.source(&command.args).map(|s| host.validate(s)),
+            "author" => Ok(json!(host.authoring.respond_json(command.args))),
+            "catalogs" => host.author(Operation::Catalogs {}).map(|mut result| {
+                result["sdkConfigured"] = json!(host.sdk.is_some());
+                result
+            }),
+            "validate" => host.source(&command.args).and_then(|s| host.validate(s)),
             "references" => host.references(&command.args),
             "example" => {
-                let text = if command.args["variant"] == "branch" {
-                    include_str!("../../../../workflow/ir/examples/branching/workflow.json")
-                } else if command.args["variant"] == "branch-python" {
-                    include_str!("../../../../workflow/ir/examples/branching/generated.json")
-                } else if command.args["variant"] == "python" {
-                    include_str!("../../../../workflow/ir/examples/python/managed_codex_two_turns.json")
-                } else {
-                    include_str!("../../../../workflow/ir/examples/real-agent/workflow.json")
+                let variant = match command.args["variant"].as_str() {
+                    Some("branch") => Example::Branch,
+                    Some("branch-python") => Example::BranchPython,
+                    Some("python") => Example::Python,
+                    _ => Example::Hand,
                 };
-                Ok(json!({"document":parse_json(text)?}))
+                host.author(Operation::Example { variant })
             }
             "cancel" => {
                 if let Some((token, _)) = &active {
@@ -350,8 +271,7 @@ mod tests {
     fn host() -> Host {
         let catalog = parse_catalog(AIXAND_CATALOG).unwrap();
         Host {
-            registry: CatalogRegistry::new([catalog.clone()]).unwrap(),
-            catalogs: vec![catalog],
+            authoring: Authoring::new(vec![catalog]).unwrap(),
             sdk: None,
         }
     }
@@ -363,11 +283,11 @@ mod tests {
             HAND,
             include_str!("../../../../workflow/ir/examples/python/managed_codex_two_turns.json"),
         ] {
-            let result = host.validate(source);
+            let result = host.validate(source).unwrap();
             assert_eq!(result["valid"], true);
             let canonical = result["canonical"].as_str().unwrap();
             assert_eq!(parse_json(canonical).unwrap(), parse_json(source).unwrap());
-            assert_eq!(host.validate(canonical)["valid"], true);
+            assert_eq!(host.validate(canonical).unwrap()["valid"], true);
         }
     }
     #[test]
@@ -394,7 +314,7 @@ mod tests {
         let host = host();
         let mut document = parse_json(HAND).unwrap();
         document["body"]["steps"].as_array_mut().unwrap().swap(0, 1);
-        let invalid = host.validate(&document.to_string());
+        let invalid = host.validate(&document.to_string()).unwrap();
         assert_eq!(invalid["diagnostics"][0]["code"], "forward_reference");
         assert_eq!(invalid["diagnostics"][0]["invocation_id"], "send_task");
         assert!(invalid["document"].is_object());
@@ -402,15 +322,20 @@ mod tests {
         document["body"]["steps"][2]["inputs"]["after"]["output"] = json!("agent");
         document["body"]["steps"][2]["inputs"]["after"]["step"] = json!("spawn");
         assert_eq!(
-            host.validate(&document.to_string())["diagnostics"][0]["code"],
+            host.validate(&document.to_string()).unwrap()["diagnostics"][0]["code"],
             "incompatible_type"
         );
         document["body"]["steps"].as_array_mut().unwrap().remove(0);
-        assert_eq!(host.validate(&document.to_string())["valid"], false);
+        assert_eq!(
+            host.validate(&document.to_string()).unwrap()["valid"],
+            false
+        );
     }
     #[test]
     fn structural_validation_does_not_lose_json_lexemes() {
-        let result = host().validate(r#"{"ir_version":"0.1","ir_version":"0.1"}"#);
+        let result = host()
+            .validate(r#"{"ir_version":"0.1","ir_version":"0.1"}"#)
+            .unwrap();
         assert_eq!(result["valid"], false);
         assert_eq!(result["phase"], "structural");
         assert!(result.get("document").is_none());
@@ -430,8 +355,8 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code, "missing_binding");
         let mut verifier_host = host;
-        verifier_host.registry =
-            CatalogRegistry::new([parse_catalog(VERIFIER_CATALOG).unwrap()]).unwrap();
+        verifier_host.authoring =
+            Authoring::new(vec![parse_catalog(VERIFIER_CATALOG).unwrap()]).unwrap();
         let source = include_str!("../../../../workflow/ir/examples/verifier.json");
         let token = CancellationToken::new();
         token.cancel();
@@ -442,15 +367,14 @@ mod tests {
     fn branch_round_trips_and_reference_choices_use_core_block_scopes() {
         let catalog = parse_catalog(VERIFIER_CATALOG).unwrap();
         let host = Host {
-            registry: CatalogRegistry::new([catalog.clone()]).unwrap(),
-            catalogs: vec![catalog],
+            authoring: Authoring::new(vec![catalog]).unwrap(),
             sdk: None,
         };
         for source in [
             include_str!("../../../../workflow/ir/examples/branching/workflow.json"),
             include_str!("../../../../workflow/ir/examples/branching/generated.json"),
         ] {
-            let validated = host.validate(source);
+            let validated = host.validate(source).unwrap();
             assert_eq!(validated["valid"], true);
             let canonical = validated["canonical"].as_str().unwrap();
             assert_eq!(parse_json(canonical).unwrap(), parse_json(source).unwrap());

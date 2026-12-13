@@ -14,6 +14,7 @@ class Delegations:
     def __init__(self, executions):
         self.executions = executions
         self.lock = asyncio.Lock()
+        self.starting = set()
         self.monitor_task = None
         self.closing = False
         from .task_reports import CarrierReports
@@ -45,6 +46,15 @@ class Delegations:
         return json.loads(found[0])
 
     async def execute(self, name, args, enabled):
+        if name in ("delegate_conversation_task", "delegate_terminal_task"):
+            mode = "conversation" if name == "delegate_conversation_task" else "terminal"
+            if mode + "s" not in enabled:
+                raise OrchestrationError("unavailable", "This task execution mode is disabled")
+            if mode == "conversation" and args.get("concurrent"):
+                return await self.start_assignment(name, mode, args)
+            async with self.lock:
+                return await self.start_assignment(name, mode, args)
+
         async with self.lock:
             if name == "get_delegated_task":
                 row = self.get(args["task_id"])
@@ -52,14 +62,15 @@ class Delegations:
                     raise OrchestrationError(
                         "unavailable", "This task execution mode is disabled"
                     )
-                return await self.inspect(row)
+                return row if row["task_id"] in self.starting else await self.inspect(row)
             if name == "read_delegated_task_events":
                 row = self.get(args["task_id"])
                 if row["mode"] + "s" not in enabled:
                     raise OrchestrationError(
                         "unavailable", "Task execution mode is disabled"
                     )
-                await self.inspect(row)
+                if row["task_id"] not in self.starting:
+                    await self.inspect(row)
                 return self.reports.events(
                     row, args.get("after_sequence", 0), args.get("limit", 50)
                 )
@@ -74,79 +85,144 @@ class Delegations:
                     "source": "recorded-tasks",
                     "tasks": [row for row in rows if row["mode"] + "s" in enabled],
                 }
-            if name == "cancel_delegated_task":
-                row = self.get(args["task_id"])
-                mode = row["mode"]
-            else:
-                mode = (
-                    "conversation"
-                    if name == "delegate_conversation_task"
-                    else "terminal"
-                )
+            row = self.get(args["task_id"])
+            mode = row["mode"]
             if mode + "s" not in enabled:
                 raise OrchestrationError(
                     "unavailable", "This task execution mode is disabled"
                 )
+            if row["task_id"] in self.starting:
+                raise OrchestrationError(
+                    "uncertain", "Startup is unconfirmed; inspect rather than replacing it", uncertain=True,
+                )
+            exact = ("attempt_id", "execution_id", "turn_id")
+            if any(field in args for field in exact) and (
+                mode != "conversation"
+                or not all(field in args and args[field] == row.get(field) for field in exact)
+            ):
+                raise OrchestrationError("conflict", "Cancellation must match the recorded assignment attempt and turn")
+            if mode == "conversation":
+                return await self.cancel_conversation_task(args, row)
             operation, fresh = self.executions.claim(name, args)
             if not fresh:
                 return operation
             try:
-                if name == "cancel_delegated_task":
-                    row = await self.inspect(row)
-                    if row["status"] not in ("completed", "failed", "cancelled"):
-                        if row.get("execution_outcome") in (
-                            "completed",
-                            "exited",
-                            "stopped",
-                            "cancelled",
-                            "failed",
-                        ):
-                            row["status"] = "cancelled"
-                        elif mode == "conversation" and row.get("turn_id"):
-                            await self.checked(
-                                "cancel_conversation_turn",
-                                {
-                                    "conversation_id": row["execution_id"],
-                                    "turn_id": row["turn_id"],
-                                    "operation_id": "task-cancel:"
-                                    + operation["child_operation_id"],
-                                },
-                            )
-                        elif mode == "terminal" and row.get("execution_id"):
-                            await self.checked(
-                                "stop_terminal_execution",
-                                {
-                                    "execution_id": row["execution_id"],
-                                    "operation_id": "task-cancel:"
-                                    + operation["child_operation_id"],
-                                },
-                            )
-                        else:
-                            raise OrchestrationError(
-                                "uncertain",
-                                "Startup is unconfirmed; inspect rather than replacing it",
-                                uncertain=True,
-                            )
-                        row["cancellation_requested"] = True
-                        self.save(row)
-                    result = row
-                else:
-                    result = await self.delegate(
-                        mode, args, operation["child_operation_id"]
-                    )
-                operation.update(status="completed", result=result)
+                row = await self.inspect(row)
+                if row["status"] not in ("completed", "failed", "cancelled"):
+                    if row.get("execution_outcome") in (
+                        "completed",
+                        "exited",
+                        "stopped",
+                        "cancelled",
+                        "failed",
+                    ):
+                        row["status"] = "cancelled"
+                    elif row.get("execution_id"):
+                        await self.checked(
+                            "stop_terminal_execution",
+                            {
+                                "execution_id": row["execution_id"],
+                                "operation_id": "task-cancel:" + operation["child_operation_id"],
+                            },
+                        )
+                    else:
+                        raise OrchestrationError(
+                            "uncertain",
+                            "Startup is unconfirmed; inspect rather than replacing it",
+                            uncertain=True,
+                        )
+                    row["cancellation_requested"] = True
+                    self.save(row)
+                operation.update(status="completed", result=row)
                 operation.pop("message", None)
             except Exception as error:
-                operation.update(
-                    status="uncertain"
-                    if getattr(error, "uncertain", True)
-                    else "failed",
-                    error={
-                        "code": getattr(error, "code", "operation_failed"),
-                        "message": str(error)[:500],
-                    },
-                )
+                self.record_failure(operation, error)
             return self.executions.finish(operation)
+
+    async def cancel_conversation_task(self, args, row):
+        operation, fresh = self.executions.claim("cancel_delegated_task", args)
+        if not fresh and operation["status"] != "uncertain":
+            return operation
+        try:
+            # Accept a pending Carrier report before establishing the cancellation gate.
+            row = await self.inspect(row)
+            if row["status"] not in ("completed", "failed", "cancelled"):
+                if not row.get("execution_id") or not row.get("turn_id"):
+                    raise OrchestrationError(
+                        "uncertain", "The assigned turn is unconfirmed", uncertain=True
+                    )
+                if not row.get("cancellation_requested"):
+                    if row.get("execution_outcome") not in (
+                        "completed",
+                        "cancelled",
+                        "failed",
+                    ):
+                        capabilities = await self.executions.execute(
+                            "get_conversation_capabilities",
+                            {"conversation_id": row["execution_id"]},
+                        )
+                        if (
+                            not capabilities["operations"]
+                            .get("cancel", {})
+                            .get("supported")
+                        ):
+                            raise OrchestrationError(
+                                "unsupported",
+                                "This conversation cannot cancel its assigned turn",
+                            )
+                    row.update(
+                        cancellation_requested=True,
+                        cancellation_operation="task-cancel:"
+                        + operation["child_operation_id"],
+                    )
+                    self.save(row)
+                if row.get("execution_outcome") in ("completed", "cancelled", "failed"):
+                    row["status"] = "cancelled"
+                    self.save(row)
+                elif row.get("cancellation_operation"):
+                    child = await self.executions.execute(
+                        "cancel_conversation_turn",
+                        {
+                            "conversation_id": row["execution_id"],
+                            "turn_id": row["turn_id"],
+                            "operation_id": row["cancellation_operation"],
+                        },
+                    )
+                    row = await self.inspect(row)
+                    if child["status"] != "completed" and row["status"] != "cancelled":
+                        raise OrchestrationError(
+                            "uncertain",
+                            "The exact assigned turn has not confirmed cancellation",
+                            uncertain=True,
+                        )
+            operation.update(status="completed", result=row)
+            operation.pop("message", None)
+        except Exception as error:
+            self.record_failure(operation, error)
+        return self.executions.finish(operation)
+
+    @staticmethod
+    def record_failure(operation, error):
+        operation.update(
+            status="uncertain" if getattr(error, "uncertain", True) else "failed",
+            error={"code": getattr(error, "code", "operation_failed"), "message": str(error)[:500]},
+        )
+
+    async def start_assignment(self, name, mode, args):
+        operation, fresh = self.executions.claim(name, args)
+        if not fresh:
+            return operation
+        key = operation["child_operation_id"]
+        self.starting.add(key)
+        try:
+            result = await self.delegate(mode, args, key)
+            operation.update(status="completed", result=result)
+            operation.pop("message", None)
+        except Exception as error:
+            self.record_failure(operation, error)
+        finally:
+            self.starting.discard(key)
+        return self.executions.finish(operation)
 
     async def checked(self, name, args):
         row = await self.executions.execute(name, args)
@@ -170,6 +246,17 @@ class Delegations:
         return value
 
     async def delegate(self, mode, args, key):
+        peer_group = args.get("peer_group_id")
+        if peer_group is not None:
+            try:
+                if str(uuid.UUID(peer_group)) != peer_group:
+                    raise ValueError
+            except ValueError:
+                raise OrchestrationError("validation", "Provide a canonical peer group ID") from None
+            self.db.execute(
+                "CREATE INDEX IF NOT EXISTS delegated_peer_groups "
+                "ON delegated_tasks(json_extract(body, '$.peer_group_id'), id)"
+            )
         cwd = Path(args["cwd"]).expanduser()
         if not cwd.is_absolute() or not cwd.is_dir():
             raise OrchestrationError(
@@ -188,6 +275,7 @@ class Delegations:
         row = {
             "schema": "orchestration-mcp/delegated-task-2",
             "attempt_id": str(uuid.uuid4()),
+            **({"peer_group_id": peer_group} if peer_group is not None else {}),
             "report_transport": "carrier",
             "task_id": key,
             "mode": mode,
@@ -232,6 +320,11 @@ class Delegations:
             prompt += (
                 "\nIf your invocation has no MCP delivery, run this exact helper argv, appending --arguments and JSON result arguments (outcome, report, operation_id).\nTASK_REPORT_ARGV_JSON:"
                 + json.dumps(reporter_command(row, self.reports))
+            )
+        elif peer_group is not None:
+            prompt += (
+                "\nThis group has a Carrier peer inbox. Use list_task_peers to discover confirmed "
+                "peers and the task peer message tools to send, read, reply, and acknowledge messages."
             )
         if mode == "conversation" and len(prompt) > 32000:
             row.update(
@@ -283,6 +376,7 @@ class Delegations:
                         "settings": settings,
                         "task_id": key,
                         "operation_id": row["start_operation"],
+                        **({"concurrent": True} if args.get("concurrent") else {}),
                     },
                 )
                 row.update(execution_id=started["conversation_id"], status="created")
@@ -424,15 +518,17 @@ class Delegations:
         while not self.closing:
             async with self.lock:
                 selected = self.db.execute(
-                    "SELECT rowid,body FROM delegated_tasks WHERE rowid>? AND json_extract(body,'$.report_transport')='carrier' "
+                    "SELECT rowid,id FROM delegated_tasks WHERE rowid>? AND json_extract(body,'$.report_transport')='carrier' "
                     "AND (json_extract(body,'$.status') NOT IN ('completed','failed','cancelled') "
                     "OR json_extract(body,'$.carrier_receipt.acknowledged')=0) ORDER BY rowid LIMIT 100",
                     (after,),
                 ).fetchall()
                 after = selected[-1][0] if selected else 0
-                for _, body in selected:
+                for _, task_id in selected:
                     try:
-                        await self.inspect(json.loads(body))
+                        if task_id not in self.starting:
+                            # A concurrent launch can commit its turn while another task is inspected.
+                            await self.inspect(self.get(task_id))
                     except Exception:
                         pass  # Intent and receipt remain durable through integration outages.
             await asyncio.sleep(0.5)

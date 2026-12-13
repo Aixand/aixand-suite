@@ -5,6 +5,7 @@ export const productDefinitions = Object.freeze({
   undercurrent: { product: 'undercurrent', name: 'Undercurrent', repository: 'Aixand/undercurrent' },
   runner: { product: 'runner', name: 'Runner', repository: 'Aixand/aixand-suite' },
   carrier: { product: 'carrier', name: 'Carrier', repository: 'Aixand/carrier' },
+  conductor: { product: 'conductor', name: 'Conductor', repository: 'Aixand/conductor' },
   'agent-manager': { product: 'manager-suite/agent-manager', name: 'Agent Manager', repository: 'Aixand/manager-suite' },
   'conversation-manager': { product: 'manager-suite/conversation-manager', name: 'Conversation Manager', repository: 'Aixand/manager-suite' },
   'mcp-manager': { product: 'manager-suite/mcp-manager', name: 'MCP Manager', repository: 'Aixand/manager-suite' },

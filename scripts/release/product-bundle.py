@@ -10,6 +10,7 @@ import shutil
 import sys
 import tarfile
 import tempfile
+import tomllib
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -23,7 +24,7 @@ TRIPLES = {
     "macos-arm64": "aarch64-apple-darwin",
     "windows-x86_64-msvc": "x86_64-pc-windows-msvc",
 }
-PRODUCTS = {"runner": "runner", "orchestration-mcp": "aixand-suite/orchestration-mcp"}
+PRODUCTS = {"runner": "runner", "orchestration-mcp": "aixand-suite/orchestration-mcp", "conductor": "conductor"}
 
 
 def bundle(component, handoff, output):
@@ -51,10 +52,17 @@ def bundle(component, handoff, output):
     require(proof["target"] == target and proof["manifest_sha256"] == descriptor["manifest_sha256"]
             and proof["verified"] is True and proof["installation_tested"] is True,
             "Qualified installed-product evidence is required")
-    runtime = dict(manifest["runtimes"]["python"])
+    if component == "conductor":
+        # The install bootstrap uses the same pinned helper as the other products.
+        # The installed Conductor payload itself runs with its private Node.
+        config = tomllib.loads((ROOT / "workflow/runner/installation.toml").read_text())["runtimes"]["python"]
+        runtime = {**config["targets"][target], "target": target, "role": config["role"], "version": config["version"]}
+        runtime.pop("path")
+    else:
+        runtime = dict(manifest["runtimes"]["python"])
+        runtime.pop("artifact")
     require(runtime["version"] == "3.12.14" and runtime["role"] == "python",
             "Unsupported helper runtime")
-    runtime.pop("artifact")
     runtime["url"] = ("https://github.com/astral-sh/python-build-standalone/releases/download/"
                       f"20260825/cpython-3.12.14%2B20260825-{TRIPLES[target]}-install_only_stripped.tar.gz")
     name = f"{component}-{version}-{target}"
@@ -71,10 +79,12 @@ def bundle(component, handoff, output):
         for sidecar in ("product-descriptor.json", "verification-report.json"):
             shutil.copy2(handoff / sidecar, stage / sidecar)
         generate(runtime, stage / "bootstrap")
-        shutil.copy2(ROOT / "LICENSE", stage / "LICENSE")
+        if component != "conductor":
+            shutil.copy2(ROOT / "LICENSE", stage / "LICENSE")
         (stage / "release-metadata.json").write_text(json.dumps({
-            "kind": "suite-native-product", "version": version, "target": target,
-            "tag": component + "/v" + version, "selection": selection,
+            "kind": "conductor-native-product" if component == "conductor" else "suite-native-product",
+            "version": version, "target": target,
+            "tag": "v" + version if component == "conductor" else component + "/v" + version, "selection": selection,
             "manifestSha256": descriptor["manifest_sha256"],
             "productRelease": manifest["products"][selection]["release"],
         }, indent=2) + "\n")

@@ -9,6 +9,7 @@ import zipfile
 from pathlib import Path
 
 from artifacts import DIGEST, digest_file, require
+from components import normalize_version
 
 
 MANAGED = {
@@ -63,7 +64,8 @@ def stage_managed(source, destination, version):
             shutil.copyfile(path, target)
             require(digest_file(target) == checksums[name], 'Managed Connect checksum differs: ' + name)
             body = bundle_inventory(target)
-            require(body.get('connect') == version and body.get('platform') == system
+            bundle_version = normalize_version(body.get('connect'))
+            require((version is None or bundle_version == version) and body.get('platform') == system
                     and str(body.get('arch')).lower() == arch.lower(),
                     'Managed Connect archive version or target differs: ' + name)
             if body.get('installer') == 1:

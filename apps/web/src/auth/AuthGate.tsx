@@ -78,6 +78,10 @@ export function AuthGate({ children }: { children: ReactNode }) {
       setError('')
     } catch (cause) {
       if (version !== generation.current) return
+      // Keep the mounted workspace through a transient check so its in-memory
+      // drafts survive. A rejected or expired session still leaves the workspace.
+      const transientFailure = !(cause instanceof AuthError) || cause.status >= 500
+      if (transientFailure && session.current && session.current.expiresAt > Date.now() && !resetOnboardingRequested()) return
       session.current = null
       if (cause instanceof AuthError && cause.status === 401) {
         try {

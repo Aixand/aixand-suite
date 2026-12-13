@@ -72,6 +72,8 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_command_observations_use_retained_cursors_and_preserve_acceptance(self):
         first = await self.peer.send('Existing message', to='suite/local/user')
+        self.assertEqual(await self.adapter.request("supervision_observation_capability", {}), {"available": True})
+        self.assertEqual(self.adapter.history_cursor(self.adapter.mailboxes["user"], "in"), 0)
         initial = await self.adapter.request('observations', {'mailbox': 'user', 'tail': True})
         self.assertEqual(initial['messages'], [])
         self.assertEqual(initial['cursor'], first.id)
@@ -84,6 +86,51 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.adapter.request('observations', {**args, 'after': delta['cursor']}))['messages'], [])
         with self.assertRaises(module.RequestError):
             await self.adapter.request('observations', {**args, 'instance': 'different-dataset'})
+
+    async def test_command_observations_wait_for_the_tail_and_stop_at_the_scanned_cursor(self):
+        mailbox = self.adapter.mailboxes["user"]
+        last = 45
+
+        def message(identifier):
+            return dict(id=identifier, sender="peer", recipient=mailbox.address, content=f"Message {identifier}", created_at=1)
+
+        staged = self.adapter.clients["user"]
+        def next_page(*, after, limit):
+            rows = [SimpleNamespace(id=after + 1, to_dict=lambda: message(after + 1))] if after < last else []
+            return SimpleNamespace(messages=rows)
+
+        # A direct lookup may fill the cache ahead of the chronological reader.
+        self.adapter.upsert(mailbox, message(90))
+        self.adapter.db.commit()
+        tail = {"mailbox": "user", "tail": True}
+        with patch.object(staged, "receive", new=AsyncMock(side_effect=next_page)):
+            with self.assertRaises(module.RequestError) as catching_up:
+                await self.adapter.request("observations", tail)
+            self.assertEqual(catching_up.exception.code, "history_catching_up")
+            self.assertEqual(self.adapter.history_cursor(mailbox, "in"), 20)
+            delta = await self.adapter.request("observations", {"mailbox": "user", "after": 18})
+            self.assertEqual([row["id"] for row in delta["messages"]], list(range(19, 41)))
+            self.assertEqual(delta["cursor"], 40)
+            baseline = await self.adapter.request("observations", tail)
+            self.assertEqual(baseline, {"messages": [], "cursor": 45, "instance": self.adapter.instance})
+            last = 46
+            next_delta = await self.adapter.request("observations", {"mailbox": "user", "after": baseline["cursor"]})
+            self.assertEqual([row["id"] for row in next_delta["messages"]], [46])
+            self.assertEqual(next_delta["cursor"], 46)
+
+    async def test_supervision_escalation_pins_the_human_inbox_and_reuses_carrier_receipts(self):
+        target = await self.adapter.request('supervision_target', {})
+        args = {'operationId': 'supervision:' + 'a' * 64, 'target': target}
+        self.assertIsNone(await self.adapter.request('supervision_status', args))
+        request = {**args, 'monitorId': '123e4567-e89b-12d3-a456-426614174000', 'reason': 'Approval is required.'}
+        before = await self.adapter.request('supervision_publish', request)
+        self.assertEqual(before, await self.adapter.request('supervision_publish', request))
+        self.assertEqual(before, await self.adapter.request('supervision_status', args))
+        received = (await self.adapter.clients['user'].receive()).messages
+        self.assertEqual([message.id for message in received], [before['messageId']])
+        self.assertIsNone(received[0].acknowledged_at)
+        with self.assertRaises(module.RequestError):
+            await self.adapter.request('supervision_publish', {**request, 'target': {**target, 'dataset': 'other'}})
 
     async def test_workflow_collectors_register_dynamically_without_consuming_the_human_inbox(self):
         address, identifier = 'workflow/local/test/collector', 'workflow-test'

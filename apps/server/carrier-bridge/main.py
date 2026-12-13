@@ -148,6 +148,7 @@ class Adapter:
         self.sent_support = {}
         self.send_locks = {}
         self.client_locks = {}
+        self.history_locks = {}
         self.job_locks = {}
         self.poll_interval = float(os.environ.get("CARRIER_POLL_INTERVAL", "2"))
         if not 0.1 <= self.poll_interval <= 60:
@@ -337,33 +338,37 @@ class Adapter:
                 "agent_configured": bool(providers), "providers": providers, "version": self.version}
 
     async def history(self, mailbox, client, direction):
-        row = self.db.execute("SELECT cursor,complete FROM sync WHERE instance=? AND mailbox=? AND direction=?",
-                               (self.instance, mailbox.id, direction)).fetchone()
-        cursor = row[0] if row else 0
-        changed = False
-        for _ in range(20):
-            if direction == "out" and not hasattr(client, "receive_sent"):
-                self.sent_support[mailbox.id] = False
-                return changed, True
-            try:
-                page = await (client.receive if direction == "in" else client.receive_sent)(after=cursor, limit=100)
-            except carrier.HTTPError as error:
-                if direction == "out" and error.status_code == 404:
+        async with self.history_locks.setdefault((mailbox.id, direction), asyncio.Lock()):
+            cursor = self.history_cursor(mailbox, direction)
+            changed = False
+            for _ in range(20):
+                if direction == "out" and not hasattr(client, "receive_sent"):
                     self.sent_support[mailbox.id] = False
                     return changed, True
-                raise
-            if direction == "out":
-                self.sent_support[mailbox.id] = True
-            with self.db:
-                for message in page.messages:
-                    changed = self.upsert(mailbox, message) or changed
-                if page.messages:
-                    cursor = page.messages[-1].id
-                self.db.execute("INSERT OR REPLACE INTO sync VALUES (?,?,?,?,?)",
-                    (self.instance, mailbox.id, direction, cursor, int(not page.messages)))
-            if not page.messages:
-                return changed, True
-        return changed, False
+                try:
+                    page = await (client.receive if direction == "in" else client.receive_sent)(after=cursor, limit=100)
+                except carrier.HTTPError as error:
+                    if direction == "out" and error.status_code == 404:
+                        self.sent_support[mailbox.id] = False
+                        return changed, True
+                    raise
+                if direction == "out":
+                    self.sent_support[mailbox.id] = True
+                with self.db:
+                    for message in page.messages:
+                        changed = self.upsert(mailbox, message) or changed
+                    if page.messages:
+                        cursor = page.messages[-1].id
+                    self.db.execute("INSERT OR REPLACE INTO sync VALUES (?,?,?,?,?)",
+                        (self.instance, mailbox.id, direction, cursor, int(not page.messages)))
+                if not page.messages:
+                    return changed, True
+            return changed, False
+
+    def history_cursor(self, mailbox, direction):
+        row = self.db.execute("SELECT cursor FROM sync WHERE instance=? AND mailbox=? AND direction=?",
+                              (self.instance, mailbox.id, direction)).fetchone()
+        return row[0] if row else 0
 
     async def refresh_acknowledgments(self, mailbox, client):
         # Cursor-based history alone cannot observe updates to older rows.
@@ -684,25 +689,60 @@ class Adapter:
             if status != row['status']:
                 self.update_job(key, status, record)
 
+    async def supervision_delivery(self, op, args):
+        mailbox = self.mailboxes["user"]
+        target = {"dataset": self.instance, "mailbox": mailbox.id, "recipient": mailbox.address}
+        if op == "supervision_target":
+            return target
+        if args["target"] != target:
+            raise RequestError("stale_reference", "The workspace human inbox changed after this monitor was configured.")
+        key = args["operationId"]
+        receipt = {"kind": "human_escalation", "operationId": key}
+        if op == "supervision_status":
+            row = self.db.execute(
+                "SELECT status,message_id FROM outbox WHERE instance=? AND mailbox=? AND key=? AND recipient=?",
+                (self.instance, mailbox.id, key, mailbox.address),
+            ).fetchone()
+            if row is None or row["status"] not in {"stored", "acknowledged", "failed"}:
+                return None
+            return {**receipt, "status": "failed" if row["status"] == "failed" else "completed",
+                    "messageId": row["message_id"]}
+        body = json.dumps({"schema": "aixand.carrier", "version": 1, "kind": "agent.question",
+                           "title": "Supervisor requests attention",
+                           "body": args["reason"], "run_id": args["monitorId"]})
+        result = await self.send({"mailbox": mailbox.id, "key": key, "to": mailbox.address, "content": body})
+        return {**receipt, "status": "completed", "messageId": result["id"]}
+
     async def request(self, op, args):
         if op in ("launch", "recover", "stop_agent"):
             async with self.job_locks.setdefault(args["key"], asyncio.Lock()):
                 return await self.agent_request(op, args)
         mailbox = self.mailbox(args)
+        if op == "supervision_observation_capability":
+            client = await self.client(mailbox)
+            # Exercise the authenticated read without fetching mailbox contents.
+            await client.receive(after=(1 << 63) - 1, limit=1)
+            return {"available": True}
+        if op in {"supervision_target", "supervision_status", "supervision_publish"}:
+            return await self.supervision_delivery(op, args)
         if op == 'observations':
             if args.get('instance') and args['instance'] != self.instance:
                 raise RequestError('stale_reference', 'The watched inbox dataset changed.')
             # Sync retained history; observing never acknowledges messages or
             # changes the human inbox's read/archive preferences.
             client = await self.client(mailbox)
-            await self.history(mailbox, client, 'in')
+            _, complete = await self.history(mailbox, client, 'in')
+            cursor = self.history_cursor(mailbox, 'in')
             after = args.get('after', 0)
             if args.get('tail'):
-                last = self.db.execute('SELECT max(id) FROM messages WHERE instance=? AND mailbox=? AND recipient=?',
-                                       (self.instance, mailbox.id, mailbox.address)).fetchone()[0]
-                return {'instance': self.instance, 'messages': [], 'cursor': last or 0}
-            rows = self.db.execute('SELECT id,sender,content FROM messages WHERE instance=? AND mailbox=? AND recipient=? AND id>? ORDER BY id LIMIT 50',
-                                   (self.instance, mailbox.id, mailbox.address, after)).fetchall()
+                if not complete:
+                    raise RequestError('history_catching_up', 'The mailbox history is still catching up.')
+                return {'instance': self.instance, 'messages': [], 'cursor': cursor}
+            # Other reads may have cached later messages. Observations advance
+            # only through the contiguous prefix fetched from Carrier history.
+            rows = self.db.execute('SELECT id,sender,content FROM messages WHERE instance=? AND mailbox=? AND recipient=? '
+                                   'AND id>? AND id<=? ORDER BY id LIMIT 50',
+                                   (self.instance, mailbox.id, mailbox.address, after, cursor)).fetchall()
             selected, size = [], 0
             for row in rows:
                 length = len(row['content'].encode())

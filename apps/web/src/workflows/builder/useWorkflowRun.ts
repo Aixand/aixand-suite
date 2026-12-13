@@ -291,7 +291,7 @@ export function useWorkflowRun(
       if (
         !value.jobId &&
         (!effectsStarted || cause instanceof JobError &&
-        !['runner_connection', 'runner_timeout', 'connection_lost'].includes(
+        !['runner_connection', 'runner_timeout', 'runner_protocol', 'runner_route_unavailable', 'connection_lost'].includes(
           cause.code,
         ))
       ) {

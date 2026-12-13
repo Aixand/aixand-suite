@@ -1,6 +1,6 @@
 """Task identities and Carrier-backed assignment/result contracts."""
 
-from .common import S, DIRECTORY, TEXT, OBJECT, CURSOR, tool
+from .common import S, DIRECTORY, TEXT, OBJECT, CURSOR, BOOL, tool
 
 TASK_READ_TOOLS = [
     tool(
@@ -16,13 +16,21 @@ TASK_READ_TOOLS = [
     tool(
         "cancel_delegated_task",
         "Cancel only this delegated task’s exact execution.",
-        {"task_id": S},
+        {"task_id": S, "attempt_id": S, "execution_id": S, "turn_id": S},
         ("task_id",),
         mutation=True,
     ),
 ]
 
 TASKS = list(TASK_READ_TOOLS)
+TASKS.append(
+    tool(
+        "inspect_delegated_task_binding",
+        "Verify the retained owner operation, assignment attempt, and exact conversation turn for adoption.",
+        {"source_operation_id": S, "task_id": S, "attempt_id": S},
+        ("source_operation_id", "task_id", "attempt_id"),
+    )
+)
 TASKS.append(
     tool(
         "delegate_conversation_task",
@@ -35,6 +43,8 @@ TASKS.append(
             "title": S,
             "settings": OBJECT,
             "resources": OBJECT,
+            "concurrent": BOOL,
+            "peer_group_id": {"type": "string", "minLength": 36, "maxLength": 36},
         },
         ("provider", "environment_id", "cwd", "instruction"),
         mutation=True,

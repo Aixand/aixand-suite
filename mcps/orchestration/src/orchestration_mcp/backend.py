@@ -7,6 +7,7 @@ import uuid
 
 from . import catalog
 from .errors import OrchestrationError
+from .executions import task_reports_configured
 from .optional import MODULES, available, require
 
 from . import execution_tools
@@ -95,6 +96,7 @@ class LocalBackend:
             key: {"installed": available(key), "distribution": value[1]}
             for key, value in MODULES.items()
         }
+        task_reports = task_reports_configured(self.executions)
         return {
             "schema": "orchestration-mcp/capabilities-1",
             "application": "orchestration",
@@ -104,10 +106,8 @@ class LocalBackend:
             and integrations["schema"]["installed"],
             "execution_workflows": integrations["runner"]["installed"]
             and integrations["conversations"]["installed"]
-            and integrations["carrier"]["installed"]
-            and bool(os.environ.get("CARRIER_DATABASE") or self.executions and self.executions.report_transport),
-            "task_reports": integrations["carrier"]["installed"]
-            and bool(os.environ.get("CARRIER_DATABASE") or self.executions and self.executions.report_transport),
+            and task_reports,
+            "task_reports": task_reports,
             "conversations": integrations["conversations"]["installed"],
             "terminals": integrations["agents"]["installed"]
             and integrations["runtime"]["installed"],

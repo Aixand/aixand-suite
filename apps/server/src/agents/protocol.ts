@@ -170,28 +170,129 @@ function sourceRequests(kind: 'prompts' | 'skills' | 'mcp') {
   ];
 }
 
+const conductorId = z.string().min(1).max(256);
+const conductorProvider = z.enum(['codex', 'opencode']);
+const conductorResource = z.strictObject({
+  publisher: conductorId, revision: digest.optional(), required: z.boolean().optional(),
+});
+const conductorResources = z.strictObject({
+  instructions: conductorResource.extend({
+    package: conductorId, prompt: conductorId, inputs: z.record(z.string(), z.unknown()).optional(),
+  }).optional(),
+  mcp: z.array(conductorResource.extend({ server: conductorId })).max(32).optional(),
+});
+const conductorConversationCommand = z.discriminatedUnion('name', [
+  z.strictObject({ name: z.literal('targets'), provider: conductorProvider }),
+  z.strictObject({
+    name: z.literal('start'), operationId: conductorId, provider: conductorProvider,
+    environmentId: conductorId, title: conductorId.optional(), model: conductorId.optional(),
+    resources: conductorResources.optional(),
+  }),
+  z.strictObject({
+    name: z.literal('send'), operationId: conductorId, conversationId: conductorId,
+    text: z.string().min(1).max(32_000),
+  }),
+  z.strictObject({ name: z.literal('operation'), operationId: conductorId }),
+  z.strictObject({ name: z.literal('inspect'), conversationId: conductorId }),
+  z.strictObject({
+    name: z.literal('events'), conversationId: conductorId,
+    afterSequence: z.number().int().nonnegative().optional(),
+  }),
+  z.strictObject({ name: z.literal('result'), conversationId: conductorId, turnId: conductorId }),
+  z.strictObject({ name: z.literal('delivery'), conversationId: conductorId, queueId: conductorId }),
+  ...(['attach', 'capabilities'] as const).map((action) =>
+    z.strictObject({ name: z.literal(action), conversationId: conductorId })),
+  ...(['resume', 'fork', 'close'] as const).map((action) =>
+    z.strictObject({ name: z.literal(action), conversationId: conductorId, operationId: conductorId })),
+  z.strictObject({
+    name: z.literal('interrupt'), conversationId: conductorId, operationId: conductorId,
+    turnId: conductorId,
+  }),
+  z.strictObject({
+    name: z.literal('steer'), conversationId: conductorId, operationId: conductorId,
+    turnId: conductorId, text: z.string().min(1).max(32_000),
+  }),
+  z.strictObject({
+    name: z.literal('queue'), conversationId: conductorId, operationId: conductorId,
+    turnId: conductorId, text: z.string().min(1).max(32_000),
+    mode: z.enum(['after_turn', 'next_tool_completion']),
+  }),
+  z.strictObject({
+    name: z.literal('answer'), conversationId: conductorId, operationId: conductorId,
+    requestId: conductorId, response: z.record(z.string(), z.unknown()),
+  }),
+]);
+
 export const agentsRequestSchema = z.union([
-  ...(['command-capabilities', 'command-workflows'] as const).map(op => request(op, {})),
-  request('command-list', { before: z.number().int().positive().optional(), limit: z.number().int().min(1).max(100).optional() }),
-  request('command-get', { monitorId: chatId }),
-  request('command-activity', { monitorId: chatId, after: z.number().int().nonnegative().optional() }),
+  request('conductor-conversation', {
+    projectId: key, command: conductorConversationCommand, remote: z.boolean().optional(),
+  }),
+  request('chat-activity', {
+    chatId, action: z.enum(['list', 'inspect', 'result', 'events', 'follow', 'owner-events', 'wait', 'controls', 'cancel']),
+    query: z.record(z.string(), z.unknown()).optional(),
+  }),
+  request('chat-delegation', {
+    chatId,
+    command: z.discriminatedUnion('name', [
+      z.strictObject({ name: z.literal('assign'), operationId: conductorId,
+        objective: z.string().trim().min(1).max(30_000), title: conductorId.optional(),
+        notifyParent: z.boolean().optional() }),
+      z.strictObject({ name: z.literal('operation'), operationId: conductorId }),
+      z.strictObject({ name: z.literal('adopt'), operationId: conductorId, sourceOperationId: conductorId,
+        assignmentId: conductorId, attemptId: conductorId }),
+      z.strictObject({ name: z.literal('cancel'), operationId: conductorId,
+        assignmentId: conductorId, attemptId: conductorId }),
+      z.strictObject({ name: z.literal('cancellation'), operationId: conductorId }),
+      z.strictObject({ name: z.literal('reassign'), operationId: conductorId,
+        assignmentId: conductorId, attemptId: conductorId,
+        objective: z.string().trim().min(1).max(30_000), title: conductorId.optional() }),
+      ...(['inspect', 'result', 'lineage', 'notify-parent', 'parent-notification'] as const).map(name =>
+        z.strictObject({ name: z.literal(name), assignmentId: conductorId })),
+    ]),
+  }),
+  request('command-capabilities', {}),
+  request('command-workflows', { workflowId: chatId.optional(), before: z.number().int().positive().optional(),
+    limit: z.number().int().min(1).max(100).optional(), legacy: z.boolean().optional() }),
+  request('command-list', { before: z.number().int().positive().optional(), limit: z.number().int().min(1).max(100).optional(), legacy: z.boolean().optional() }),
+  request('command-get', { monitorId: chatId, legacy: z.boolean().optional() }),
+  request('command-activity', { monitorId: chatId, after: z.number().int().nonnegative().optional(),
+    before: z.number().int().positive().optional(), limit: z.number().int().min(1).max(100).optional(), legacy: z.boolean().optional() })
+    .refine(({ args }) => args.after === undefined || args.before === undefined),
   request('command-create', { key, title: z.string().trim().min(1).max(120), instruction: z.string().trim().min(1).max(32000),
     projectId: chatId.optional(), supervisorChatId: chatId.optional(), profile: name.optional(), model: model.optional(), permissionMode: permissionMode.optional(),
-    watches: z.array(z.object({ kind: z.enum(['chat', 'receipt', 'workflow', 'inbox', 'timer']), targetId: z.string().min(1).max(256).optional(),
+    groupId: z.string().min(1).max(256).optional(), completionCriteria: z.string().max(4000).optional(),
+    allowSteering: z.boolean().optional(), allowHumanEscalation: z.boolean().optional(),
+    followUpChatIds: z.array(chatId).max(64).optional(),
+    delegationActions: z.array(z.enum(['assign', 'cancel', 'reassign'])).max(3).optional(),
+    workflowActions: z.array(z.enum(['hold', 'release', 'cancel', 'resume'])).max(4).optional(),
+    workflowGrants: z.array(z.strictObject({ workflowId: chatId, revision: z.number().int().positive() })).max(16).optional(),
+    workAssignments: z.array(z.strictObject({
+      workspaceId: chatId, workItemId: chatId, assignmentId: chatId,
+      replacementActorIds: z.array(chatId).min(1).max(64),
+    })).max(64).optional(),
+    nesting: z.strictObject({ maxDepth: z.number().int().min(1).max(3), maxChildren: z.number().int().min(1).max(16) }).optional(),
+    watches: z.array(z.object({ kind: z.enum(['chat', 'receipt', 'workflow', 'inbox', 'timer', 'delegation']), targetId: z.string().min(1).max(256).optional(),
+      parentChatId: chatId.optional(), attemptId: conductorId.optional(),
       at: z.number().nonnegative().optional(), intervalSeconds: z.number().int().min(30).max(31536000).optional(), includeExisting: z.boolean().optional() }).strict()).max(64).optional(),
     limits: z.object({ maxEvaluations: z.number().int().min(1).max(10000).optional(), maxActionsPerEvaluation: z.number().int().min(1).max(200).optional(), deadline: z.number().nonnegative().optional() }).strict().optional(),
   }),
   request('command-update', { key, monitorId: chatId, expectedRevision: z.number().int().min(1),
     freshSession: z.boolean().optional(),
     instruction: z.string().trim().min(1).max(32000).optional(), direction: z.string().trim().min(1).max(32000).optional(),
+    completionCriteria: z.string().max(4000).optional(),
     limits: z.object({ maxEvaluations: z.number().int().min(1).max(10000).optional(), maxActionsPerEvaluation: z.number().int().min(1).max(200).optional(), deadline: z.number().nonnegative().optional() }).strict().optional(),
   }),
   ...(['command-pause', 'command-resume', 'command-cancel'] as const).map(op => request(op, { key, monitorId: chatId })),
-  request('command-evidence', { monitorId: chatId, evidenceId: z.string().max(256), offset: z.number().int().nonnegative().optional() }),
-  request('command-action', { monitorId: chatId, actionId: chatId, offset: z.number().int().nonnegative().optional() }),
+  request('command-evidence', { monitorId: chatId, evidenceId: z.string().max(256), offset: z.number().int().nonnegative().optional(),
+    legacy: z.boolean().optional() }),
+  request('command-action', { monitorId: chatId, actionId: z.union([chatId, z.string().regex(/^supervision:[a-f0-9]{64}$/)]),
+    offset: z.number().int().nonnegative().optional(), legacy: z.boolean().optional() }),
   request('command-workflow-save', { key, title: z.string().trim().min(1).max(120), workflow: z.record(z.string(), z.unknown()),
     workflowId: chatId.optional(), expectedRevision: z.number().int().min(1).optional() }),
-  request('command-workflow-get', { workflowId: chatId }),
+  request('command-workflow-get', { workflowId: chatId, revision: z.number().int().positive().optional(), legacy: z.boolean().optional() }),
+  request('command-workflow-run-history', { monitorId: chatId, before: z.number().int().positive().optional(),
+    limit: z.number().int().min(1).max(100).optional() }),
+  request('command-workflow-run-get', { monitorId: chatId, runKey: conductorId, offset: z.number().int().nonnegative().optional() }),
   ...sourceRequests('prompts'), ...sourceRequests('skills'), ...sourceRequests('mcp'),
   ...managedRequests('prompts'), ...managedRequests('skills'),
   request('backend-catalog', {}),
@@ -509,6 +610,7 @@ export const agentsRequestSchema = z.union([
   request('chat-queue-remove', { key, chatId, messageId: key, expectedRevision: z.number().int().min(1) }),
   request('chat-queue-resume', { key, chatId }),
   request('chat-interrupt', { key, chatId, expectedTurnId: z.string().min(1).max(256).optional() }),
+  request('chat-delegated-approvals', { chatId }),
   request('chat-answer', {
     key,
     chatId,

@@ -4,6 +4,7 @@ import { SelectionIndicator, Tab, TabList, TabPanel, TabPanels, Tabs } from 'rea
 import type { Workspace } from '../model'
 import type { SavedWorkflow } from '../../workflows/library'
 import type { HomeWork } from './work'
+import { supervisionProject } from '../../command/supervision'
 
 export type WorkspaceTab = 'projects' | 'workflows' | 'terminals' | 'drafts'
 const tabs = [
@@ -11,12 +12,13 @@ const tabs = [
   { id: 'terminals', label: 'Terminals' }, { id: 'drafts', label: 'Drafts' },
 ] as const
 
-export function HomeWorkspace({ workspace: w, workflows, items, tab, onTabChange, query, onQueryChange, onNewProject, onProjectChat, onProjectFiles, onRunWorkflow, onOpen, navigate }: {
+export function HomeWorkspace({ workspace: w, workflows, items, tab, onTabChange, query, onQueryChange, onNewProject, onProjectChat, onProjectFiles, onProjectSupervision, onRunWorkflow, onOpen, navigate }: {
   workspace: Workspace; workflows: SavedWorkflow[]; items: HomeWork[]
   tab: WorkspaceTab; onTabChange: (tab: WorkspaceTab) => void; onNewProject: () => void
   query: string; onQueryChange: (query: string) => void
   onProjectChat: (project: Workspace['projects']['projects'][number]) => void
   onProjectFiles: (project: Workspace['projects']['projects'][number]) => void
+  onProjectSupervision: (project: Workspace['projects']['projects'][number]) => void
   onRunWorkflow: (workflow: SavedWorkflow) => void; onOpen: (row: HomeWork) => void; navigate: (route: string) => void
 }) {
   const [projectPage, setProjectPage] = useState(0)
@@ -45,6 +47,7 @@ export function HomeWorkspace({ workspace: w, workflows, items, tab, onTabChange
   const currentProjectPage = Math.min(projectPage, projectPages - 1)
   const projectOffset = currentProjectPage * projectPageSize
   const visibleProjects = projects.slice(projectOffset, projectOffset + projectPageSize)
+  const supervisedProjects = new Set(w.command.monitors.map(supervisionProject))
   const saved = workflows.filter(workflow => matches(`${workflow.draft.name} ${workflow.draft.description}`))
   const terminals = items.filter(item => item.kind === 'terminal' && matches(`${item.title} ${item.context}`))
   const unfinished = items.filter(item => item.recent && !item.needs && !item.running && item.kind !== 'terminal').sort((a, b) => b.recentAt - a.recentAt || a.key.localeCompare(b.key))
@@ -82,7 +85,9 @@ export function HomeWorkspace({ workspace: w, workflows, items, tab, onTabChange
             <h3 title={project.name}>{project.name}</h3><p className="home-project-path" title={project.path}>{project.path}</p>
             {activity.length > 0 && <span className="home-card-meta" data-attention={requests > 0 || undefined}>{requests ? `${requests} ${requests === 1 ? 'item needs' : 'items need'} you` : `${activity.length} active ${activity.length === 1 ? 'item' : 'items'}`}</span>}
             <div className="home-card-actions"><Button variant="ghost" size="sm" onPress={() => onProjectChat(project)} aria-label={`Start chat in ${project.name}`}>Start chat<Icon name="arrow-right" /></Button>
-              <Button variant="ghost" size="sm" onPress={() => onProjectFiles(project)} aria-label={`Browse files in ${project.name}`}><Icon name="folder" />Files</Button></div>
+              <Button variant="ghost" size="sm" onPress={() => onProjectFiles(project)} aria-label={`Browse files in ${project.name}`}><Icon name="folder" />Files</Button>
+              {supervisedProjects.has(project.id) && <Button variant="ghost" size="sm" onPress={() => onProjectSupervision(project)} aria-label={`Open supervision for ${project.name}`}><Icon name="eye" />Supervision</Button>}
+            </div>
           </article>
         })}</div>
         {!projects.length && <div className="home-library-empty"><Icon name="folder" /><h3>{query ? 'No matching projects' : 'No projects yet.'}</h3>

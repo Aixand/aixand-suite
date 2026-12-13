@@ -2,7 +2,7 @@ import { AgentManagementCard, type ManagementAction } from '../agents/AgentManag
 import type { AgentsModel } from '../agents/model'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Button, Icon, LoadingIndicator } from 'bbb-design'
-import { AgentQuestions } from './AgentQuestions'
+import { AgentRequest, type AnswerValues } from './AgentRequest'
 import { Mark } from '../components/Mark'
 import { CopyButton, MessageContent } from './MessageContent'
 import { ActivityGroup } from './ActivityGroup'
@@ -13,59 +13,23 @@ import { ProjectRunCard } from '../connect/ProjectRunCard'
 import type { ProjectRun, ProjectTestRequest, Transfer } from '../connect/model'
 import { DiscoveryCards } from '../projects/DiscoveryCards'
 import type { Discovery } from '../projects/model'
-import type { ChatLaunch, ChatRequest, ChatSnapshot } from './model'
+import type { ChatLaunch, ChatSnapshot } from './model'
 import { sourceLabel, sourceMessageText } from './sourceMessage'
 import { LaunchCards } from './LaunchCards'
 import type { ChatWorkflow } from './model'
 import { WorkflowCards } from './WorkflowCards'
 import { terminalIsActive } from './model'
+import { DelegatedApprovals } from './DelegatedApprovals'
 
-export function AgentRequest({ request, disabled, onAnswer }: {
-  request: ChatRequest
-  disabled: boolean
-  onAnswer: (requestId: string, values: { decision?: string; answers?: Record<string, string>; response?: import('./model').BackendResponse }) => Promise<void>
-}) {
-  const questions = request.params.questions
-  if (['item/tool/requestUserInput', 'sdk/question'].includes(request.method) && questions) {
-    return <AgentQuestions key={request.requestId} request={request} disabled={disabled} onAnswer={onAnswer} />
-  }
-  if (['server-manager/request', 'conversation-manager/request'].includes(request.method) && request.params.kind === 'permission') {
-    return <section className="command-agent-request" aria-label="Agent approval"><strong>Approval requested</strong><p>{request.params.message}</p>
-      {request.autoApprovalError && <p role="alert">Automatic approval failed: {request.autoApprovalError}. Choose an option below to respond manually.</p>}
-      <div className="command-answer-options">{request.params.choices?.map(option => <Button key={option.option_id ?? option.optionId} disabled={disabled}
-        onPress={() => { void onAnswer(request.requestId, { response: { outcome: 'selected', option_id: (option.option_id ?? option.optionId)! } }) }}>{option.name}</Button>)}
-        <Button variant="ghost" disabled={disabled} onPress={() => { void onAnswer(request.requestId, { response: { outcome: 'cancelled' } }) }}>Cancel permission request</Button>
-      </div></section>
-  }
-  const mcpToolApproval = request.method === 'mcpServer/elicitation/request' && request.params.mode === 'form'
-    && request.params._meta?.codex_approval_kind === 'mcp_tool_call' && request.params.requestedSchema?.type === 'object'
-    && !Object.keys(request.params.requestedSchema.properties ?? {}).length && !request.params.requestedSchema.required?.length
-  const approval = mcpToolApproval || ['item/commandExecution/requestApproval', 'item/fileChange/requestApproval', 'item/permissions/requestApproval'].includes(request.method)
-  return <section className="command-agent-request" aria-label="Agent approval">
-    <div className="command-request-heading"><Icon name="info" /><strong>{approval ? 'Approval requested' : 'Agent needs your input'}</strong></div>
-    {request.autoApprovalError && <p role="alert">Automatic approval failed: {request.autoApprovalError}. Use the approval buttons below to respond manually.</p>}
-    {request.params.reason && <p>{request.params.reason}</p>}
-    {request.params.message && <p>{request.params.message}</p>}
-    {request.params.command && <pre>{request.params.command}</pre>}
-    {request.params.networkApprovalContext && <p>Network access: {request.params.networkApprovalContext.host} ({request.params.networkApprovalContext.protocol})</p>}
-    {request.params.permissions !== undefined && <pre>{JSON.stringify(request.params.permissions, null, 2)}</pre>}
-    <div className="command-answer-options">
-      {approval && <Button disabled={disabled} onPress={() => { void onAnswer(request.requestId, { decision: 'accept' }) }}>Approve once</Button>}
-      {(approval || request.method === 'mcpServer/elicitation/request') &&
-        <Button variant="ghost" disabled={disabled} onPress={() => { void onAnswer(request.requestId, { decision: 'decline' }) }}>Deny</Button>}
-      {!approval && request.method !== 'mcpServer/elicitation/request' && <p>Use Stop to cancel this request.</p>}
-    </div>
-  </section>
-}
-
-export function Conversation({ agentActions = [], agents, navigate, chat, disabled, onAnswer, launches = [], connected = true, onOpenChat, workflows = [], onInbox, onWorkflowAction, onViewWorkflow, discoveries = [], onViewDiscovery, transfers = [], onTransferAction, projectRuns = [], onProjectRunAction, onStartProjectTest, onLoadOlder, onLoadNewer, onLatest, onReadLatest }: {
+export function Conversation({ agentActions = [], agents, navigate, chat, disabled, onAnswer, onAnswerDelegated, launches = [], connected = true, onOpenChat, workflows = [], onInbox, onWorkflowAction, onViewWorkflow, discoveries = [], onViewDiscovery, transfers = [], onTransferAction, projectRuns = [], onProjectRunAction, onStartProjectTest, onLoadOlder, onLoadNewer, onLatest, onReadLatest }: {
   onReadLatest?: (chatId: string, turnId: string) => Promise<unknown>
   agentActions?: ManagementAction[]
   agents?: AgentsModel
   navigate?: (route: string) => void
   chat: ChatSnapshot
   disabled: boolean
-  onAnswer: (requestId: string, values: { decision?: string; answers?: Record<string, string>; response?: import('./model').BackendResponse }) => Promise<void>
+  onAnswer: (requestId: string, values: AnswerValues) => Promise<void>
+  onAnswerDelegated?: (childChatId: string, requestId: string, values: AnswerValues) => Promise<void>
   launches?: ChatLaunch[]
   connected?: boolean
   onOpenChat?: (chatId: string) => void
@@ -315,6 +279,9 @@ export function Conversation({ agentActions = [], agents, navigate, chat, disabl
           <LoadingIndicator className="command-agent-activity" label="Working…" />}
         {chat.historyAfter && onLoadNewer && <div className="command-history-pagination"><Button variant="ghost" size="sm" disabled={!connected || historyLoading} onPress={() => { void loadHistory('after') }}>Load newer messages</Button></div>}
         {chat.requests.map((request) => <AgentRequest key={request.requestId} request={request} disabled={disabled} onAnswer={onAnswer} />)}
+        {agents?.capabilities.delegatedApprovals && onAnswerDelegated && chat.backendRoute === 'managed' && !chat.deviceId &&
+          <DelegatedApprovals key={chat.id} chatId={chat.id} request={agents.request} connected={connected}
+            disabled={disabled} onAnswer={onAnswerDelegated} onOpenChat={onOpenChat} />}
         {terminalActive && <p className="command-terminal-status" role="status">{terminal?.status === 'queued' ? terminal.error || 'Your terminal will open after this turn finishes.' :
           terminal?.status === 'launching' ? 'Starting your terminal…' : terminal?.status === 'releasing' ? 'Stopping the terminal client…' :
           terminal?.error || 'This conversation is also open in a terminal. You can continue here or there.'}</p>}

@@ -49,11 +49,10 @@ Your final reply should be a concise user-facing progress update, without intern
 evaluation identifiers or scheduling payloads.
 Do not poll, sleep, or remain active waiting for another agent. Use watch_monitor to add
 watches, including exact message receipts. Read monitors' evidence with read_monitor_evidence.
-Attached spawned tasks automatically wake this monitor with their complete reports;
-do not add redundant chat watches just to wait for those reports. send_chat_message
-automatically registers a completion watch for the exact message receipt, including
-follow-ups to a previously finished worker. Its initial spawn return covers only its
-original assigned turn. After dispatch, checkpoint waiting and finish this evaluation.
+Use delegate_monitor_task when the mandate grants assignment. Its retained report
+wakes this monitor. Use follow_up_monitor for an authorized chat or queue_monitor_follow_up
+when that chat has an active turn. Each follow-up retains its own outcome.
+After dispatch, checkpoint waiting and finish this evaluation.
 On the result, read the full evidence and continue the saved next steps. For an audit,
 independent verification, and a brief: dispatch the audit and wait; on its report dispatch
 verification and wait; if verified ask the original auditor for the brief and wait for
@@ -75,11 +74,13 @@ def obj(properties, required=()):
 ID = {"type": "string", "format": "uuid"}
 TEXT = {"type": "string", "minLength": 1, "maxLength": 32000}
 WATCH = obj({
-    "kind": {"type": "string", "enum": ["chat", "receipt", "workflow", "inbox", "timer"]},
+    "kind": {"type": "string", "enum": ["chat", "receipt", "workflow", "inbox", "timer", "delegation"]},
     "targetId": {"type": "string", "minLength": 1, "maxLength": 256},
     "at": {"type": "number", "minimum": 0},
     "intervalSeconds": {"type": "integer", "minimum": 30, "maximum": 31536000},
     "includeExisting": {"type": "boolean"},
+    "parentChatId": ID,
+    "attemptId": {"type": "string", "minLength": 1, "maxLength": 256},
 }, ["kind"])
 WATCHES = {"type": "array", "items": WATCH, "maxItems": 64}
 LIMITS = obj({"maxEvaluations": {"type": "integer", "minimum": 1, "maximum": 10000},
@@ -105,6 +106,7 @@ TOOLS = [
     tool("get_monitor", "Read a monitor, its watches, execution and recent activity.", {"monitorId": ID}, ["monitorId"]),
     tool("update_monitor", "Replace a monitor's mandate or add a user direction; previous execution authority is revoked.", {
         "monitorId": ID, "instruction": TEXT, "direction": TEXT, "expectedRevision": {"type": "integer", "minimum": 1},
+        "completionCriteria": {"type": "string", "maxLength": 4000},
         "limits": LIMITS,
         "freshSession": {"type": "boolean"},
     }, ["monitorId", "expectedRevision"]),

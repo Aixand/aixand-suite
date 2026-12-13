@@ -15,6 +15,7 @@ import { cleanupPlan, applyCleanup, stopCleanupProcesses, repairCleanupPermissio
 import { discoverInstallation, readInstallationPlan, saveInstallationPlan, standardManagers, userEnvironment, ownsSession } from './installation-plan.mjs'
 import { packageModel } from './package-model.mjs'
 import { resolveComponentSelection } from './component-updates.mjs'
+import { automationCommand, automationDefinitions, automationFile } from './server-automation.mjs'
 
 import { windows, binary, pythonPath, nodePath, pythonSite, toolStore, cliDirectory, inside, localConnection, replaceProcess } from './platform.mjs'
 
@@ -190,8 +191,29 @@ export function configuration(root = runtimeRoot, input = process.env) {
   env.AIXAND_CONNECT_COMPANION = components.paths.connect
     ? join(components.paths.connect, 'companion.pyz') : join(root, 'connect/companion.pyz')
   for (const key of managedConnectArtifacts) if (input[key]) env[key] = input[key]
+  const conductorManaged = products?.baseline.assemblies.some(row => row.id === 'conductor')
+  const conductorRoot = conductorManaged ? managedTools?.conductorRoot : join(root, 'conductor')
+  const conductor = conductorRoot && join(conductorRoot, 'packages/orchestration')
+  const conversationCli = conductor && join(conductor, 'conversation/dist/cli.js')
+  if (!windows && conversationCli && existsSync(conversationCli)) {
+    Object.assign(env, {
+      SUITE_CONDUCTOR_CHAT_ROUTE: '1',
+      SUITE_CONDUCTOR_NODE: nodePath(root),
+      SUITE_CONDUCTOR_CLI: conversationCli,
+      SUITE_CONDUCTOR_WORKFLOW_MODULE: join(conductor, 'workflows/dist/local.js'),
+      SUITE_CONDUCTOR_WORKFLOW_HOME: join(base, 'conductor-workflow'),
+      SUITE_CONDUCTOR_OPERATIONS_CLI: join(conductor, 'operation-management/dist/cli.js'),
+      SUITE_CONDUCTOR_OPERATIONS_MODULE: join(conductor, 'operation-management/dist/local.js'),
+      SUITE_CONDUCTOR_OPERATIONS_HOME: join(base, 'conductor-operations'),
+    })
+  }
   const componentIdentity = Object.fromEntries(Object.entries(components.components).map(([id, value]) => [id, value.release]))
-  return { root, base, plan, serviceNames: plan ? serviceNames.map(name => name.replace('aixand-local-', 'aixand-' + plan.instanceId + '-')) : serviceNames, port, carrierPort, env, selection, tools,
+  const prefix = 'aixand-' + (plan?.instanceId ?? 'local') + '-'
+  const automationName = prefix + 'automation'
+  const automationEnabled = model.headless && existsSync(automationFile(base))
+  const names = serviceNames.map(name => name.replace('aixand-local-', prefix))
+  if (automationEnabled) names.push(automationName)
+  return { root, base, plan, serviceNames: names, automationName, automationEnabled, conductorRoot, port, carrierPort, env, selection, tools,
     identity: Object.keys(componentIdentity).length ? createHash('sha256').update(JSON.stringify({ identity, components: componentIdentity })).digest('hex') : identity,
     components, products, model, input: { ...productInput, ...(input.AIXAND_ACTIVATION_OPERATION ? { AIXAND_ACTIVATION_OPERATION: input.AIXAND_ACTIVATION_OPERATION, AIXAND_ACTIVATION_OWNER: input.AIXAND_ACTIVATION_OWNER } : {}) },
     address: `http://127.0.0.1:${port}/`, server: selectedServer ? join(selectedServer, 'server') : join(root, 'server') }
@@ -289,11 +311,14 @@ async function runnerReady(config) {
   })
 }
 function services(config) {
-  return [
+  const items = [
     { name: config.serviceNames[0], probe: () => healthy(`${config.env.CARRIER_URL}/health`, 'carrier'), health: `${config.env.CARRIER_URL}/health` },
     { name: config.serviceNames[1], probe: () => runnerReady(config) },
     { name: config.serviceNames[2], probe: async () => await healthy(`${config.address}api/health`, 'aixand-server') && (config.model.headless || await healthy(config.address) && await healthy(`${config.address}recovery.html`)), health: `${config.address}api/health` },
   ]
+  if (config.automationEnabled) items.push({ name: config.automationName,
+    probe: async () => (await session(config, config.automationName))?.lifecycle.state === 'running' })
+  return items
 }
 
 export async function status(config) {
@@ -329,8 +354,11 @@ export async function prepareUpdate(config) {
     // Close the workspace's API before the final review so it cannot accept
     // new chats/terminal launches while its runtime is being replaced.
     if (await daemonOnline(config)) {
-      const api = await session(config, config.serviceNames[2])
-      if (api && ['running', 'starting'].includes(api.lifecycle.state)) await uc(config, ['stop', api.name, windows ? '--force' : '--graceful'])
+      for (const name of [config.automationName, config.serviceNames[2]]) {
+        const service = await session(config, name)
+        if (service && ['running', 'starting'].includes(service.lifecycle.state))
+          await uc(config, ['stop', name, windows ? '--force' : '--graceful'])
+      }
     }
     if ((await updateBlockers(config)).length) throw new Error('Workspace work started during update preparation. The installation was retained.')
     return { prepared: true }
@@ -418,6 +446,10 @@ export async function start(config) {
       throw new Error('A different local runtime is still active. Run its aixand-runtime stop before changing versions, installation paths, or ports. User data was left intact.')
     if (!active.some(item => item.name === config.serviceNames[2])) await vacant(config.port)
     if (!active.some(item => item.name === config.serviceNames[0])) await vacant(config.carrierPort)
+    if (config.automationEnabled) {
+      const command = automationCommand(config, 'automation', ['check'], await privateEnvironment(config))
+      await execute(command.program, command.args, { env: command.env, timeout: 30_000, windowsHide: true })
+    }
     await initialize(config)
     if (!online) {
       if (config.plan && !config.plan.undercurrent.owned) {
@@ -472,42 +504,70 @@ export async function uninstallProducts(config) {
 
 export async function stop(config) {
   return locked(config, async () => {
-    const workers = ownedProcesses(config)
     if (!await daemonOnline(config)) {
-      await stopProcesses(workers)
+      await stopProcesses(await ownedProcesses(config))
       return { stopped: true, dataDirectory: config.base }
     }
     // Shared connections stop only sessions bearing this instance's ownership label.
     const items = await allSessions(config)
-    const rank = name => name === config.serviceNames[1] ? 0 : name === config.serviceNames[2] ? 1 : name === config.serviceNames[0] ? 3 : 2
+    const rank = name => name === config.automationName ? -1 : name === config.serviceNames[1] ? 0 : name === config.serviceNames[2] ? 1 : name === config.serviceNames[0] ? 3 : 2
     const ordered = [...items].sort((a, b) => rank(a.name) - rank(b.name))
     for (const item of ordered)
       if (['running', 'starting'].includes(item.lifecycle.state))
         await uc(config, ['stop', item.name, windows ? '--force' : '--graceful'])
     if (!config.plan || config.plan.undercurrent.owned) await uc(config, ['daemon', 'stop'])
-    await stopProcesses(workers)
+    // Collect detached workers after the services that admit work have stopped.
+    await stopProcesses(await ownedProcesses(config))
     return { stopped: true, dataDirectory: config.base }
   })
 }
 
-function processIdentity(pid) {
+function processStatus(pid) {
   try {
     const content = readFileSync(`/proc/${pid}/stat`, 'utf8')
     const fields = content.slice(content.lastIndexOf(')') + 2).split(/\s+/)
-    return fields[0] === 'Z' ? undefined : fields[19]
+    if (fields[0] !== 'Z') return { pid: Number(pid), parent: Number(fields[1]), birth: fields[19] }
   } catch { return undefined }
 }
-function ownedProcesses(config) {
-  // A shared daemon can pass its launch environment to unrelated session hosts.
-  // Environment inheritance is not proof of ownership; use UC session labels.
-  if (config.plan && !config.plan.undercurrent.owned) return []
-  if (process.platform !== 'linux') return [] // UC owns Windows jobs and macOS process groups.
-  return readdirSync('/proc').filter(name => /^\d+$/.test(name) && Number(name) !== process.pid).flatMap(name => {
+const processIdentity = pid => processStatus(pid)?.birth
+
+async function ownedProcesses(config) {
+  if (process.platform !== 'linux') return []
+  const shared = config.plan && !config.plan.undercurrent.owned
+  const bridge = await privateEnvironment(config)
+  // The agent bridge passes the private chat and auth paths to standalone
+  // Conversation Manager workers. A shared daemon home alone proves nothing.
+  const bridgeScope = bridge.AGENTS_STATE_DIR && bridge.AIXAND_AUTH_DATABASE
+    ? [`AGENTS_STATE_DIR=${bridge.AGENTS_STATE_DIR}`, `AIXAND_AUTH_DATABASE=${resolve(config.server, bridge.AIXAND_AUTH_DATABASE)}`]
+    : null
+  const processes = new Map()
+  for (const name of readdirSync('/proc')) {
+    if (!/^\d+$/.test(name) || Number(name) === process.pid) continue
+    const status = processStatus(name)
+    if (!status) continue
     try {
       const env = readFileSync(`/proc/${name}/environ`, 'utf8').split('\0')
-      const birth = processIdentity(name)
-      return birth && env.includes(`UNDERCURRENT_HOME=${config.env.UNDERCURRENT_HOME}`) && (!config.plan || env.includes(`AIXAND_LOCAL_HOME=${config.base}`)) ? [{ pid: Number(name), birth }] : []
-    } catch { return [] }
+      const runtimeHome = env.includes(`UNDERCURRENT_HOME=${config.env.UNDERCURRENT_HOME}`)
+      const privateRuntime = runtimeHome && !shared && (!config.plan || env.includes(`AIXAND_LOCAL_HOME=${config.base}`))
+      let chatWorker = false
+      if (runtimeHome && bridgeScope?.every(value => env.includes(value))) {
+        const [, isolated, noBytecode, moduleFlag, module] = readFileSync(`/proc/${name}/cmdline`, 'utf8').split('\0')
+        chatWorker = isolated === '-I' && noBytecode === '-B' && moduleFlag === '-m'
+          && ['conversation_manager.worker', 'conversation_manager.native_process'].includes(module)
+      }
+      if (processIdentity(name) === status.birth) processes.set(status.pid, { ...status, privateRuntime, chatWorker })
+    } catch { /* The process exited or belongs to another OS user. */ }
+  }
+  // Only the standalone worker and its descendants belong to the workspace on
+  // a shared daemon. Other sessions can inherit the daemon's entire environment.
+  return [...processes.values()].filter(item => {
+    if (item.privateRuntime) return true
+    const visited = new Set()
+    for (let ancestor = item; ancestor && !visited.has(ancestor.pid); ancestor = processes.get(ancestor.parent)) {
+      if (ancestor.chatWorker) return true
+      visited.add(ancestor.pid)
+    }
+    return false
   })
 }
 async function stopProcesses(processes) {
@@ -517,6 +577,9 @@ async function stopProcesses(processes) {
   const deadline = Date.now() + 10_000
   while (live().length && Date.now() < deadline) await delay(100)
   for (const item of live()) signal(item, 'SIGKILL')
+  const killDeadline = Date.now() + 2_000
+  while (live().length && Date.now() < killDeadline) await delay(100)
+  if (live().length) throw new Error('Local runtime could not confirm that its detached workers stopped.')
 }
 
 async function privateEnvironment(config) {
@@ -528,6 +591,12 @@ async function privateEnvironment(config) {
 }
 async function service(config, name) {
   const env = await privateEnvironment(config)
+  if (name === config.automationName) {
+    const command = automationCommand(config, 'automation', ['serve'], env)
+    return replaceProcess(command.program, command.args, command.env)
+  }
+  if (name === config.serviceNames[2] && config.automationEnabled)
+    Object.assign(env, automationDefinitions(config, env))
   const commands = {
     // The standalone service uses its product environment; the Suite bridge
     // needs the application SDK environment selected by CARRIER_PYTHON.
@@ -540,6 +609,11 @@ async function service(config, name) {
   if (name === config.serviceNames[1]) env.PYTHONHOME = config.tools.pythonHome
   process.chdir(config.server)
   replaceProcess(program, args, env)
+}
+
+export async function runAutomation(config, group, args) {
+  const command = automationCommand(config, group, args, await privateEnvironment(config))
+  return replaceProcess(command.program, command.args, command.env)
 }
 
 export async function doctor(config) {

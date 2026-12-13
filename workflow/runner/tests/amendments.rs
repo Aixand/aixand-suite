@@ -3,7 +3,7 @@ use aixand_ir_runner::{
     Binding, BindingRegistry, Cleanup, CleanupPolicy, Failure, InvocationContext,
 };
 use async_trait::async_trait;
-use job_runner::{Request, Service, Submission, engine::IrEngine};
+use job_runner::{JobControl, JobControlAction, Request, Service, Submission, engine::IrEngine};
 use serde_json::{Value as Json, json};
 use std::sync::{
     Mutex,
@@ -16,6 +16,123 @@ use tokio_util::sync::CancellationToken;
 struct ResourceBinding {
     closed: Arc<AtomicBool>,
     seen: Arc<Mutex<Vec<String>>>,
+}
+
+#[tokio::test]
+async fn keyed_controls_keep_the_original_outcome_after_later_mutations_and_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let runner = service(
+        dir.path(),
+        Arc::new(Semaphore::new(0)),
+        Arc::new(Semaphore::new(0)),
+    );
+    let submission = graph("control-test");
+    let submission_key = submission.key.clone();
+    let id = submit(&runner, submission).await;
+    let hold = JobControl {
+        job_id: id.clone(),
+        submission_key,
+        operation_id: "supervisor-hold".into(),
+        action: JobControlAction::Hold,
+        expected_attempt_id: None,
+    };
+    let accepted = runner
+        .handle(Request::JobControl {
+            control: hold.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(accepted["held"], true);
+    assert!(accepted["error"].is_null());
+    let release = JobControl {
+        operation_id: "operator-release".into(),
+        action: JobControlAction::Release,
+        ..hold.clone()
+    };
+    let released = runner
+        .handle(Request::JobControl {
+            control: release.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(released["held"], false);
+    assert!(
+        released["status_sequence"].as_i64().unwrap()
+            > accepted["status_sequence"].as_i64().unwrap()
+    );
+    assert_eq!(
+        runner
+            .handle(Request::JobControl {
+                control: hold.clone()
+            })
+            .await
+            .unwrap(),
+        accepted
+    );
+    assert_eq!(
+        runner
+            .handle(Request::Plan { id: id.clone() })
+            .await
+            .unwrap()["held"],
+        false
+    );
+    let mismatch = JobControl {
+        action: JobControlAction::Cancel,
+        ..hold.clone()
+    };
+    assert_eq!(
+        runner
+            .handle(Request::JobControl { control: mismatch })
+            .await
+            .unwrap_err()
+            .code,
+        "conflict"
+    );
+    let stale = JobControl {
+        operation_id: "stale-attempt".into(),
+        action: JobControlAction::Resume,
+        expected_attempt_id: Some("ATT-older".into()),
+        ..hold.clone()
+    };
+    let rejected = runner
+        .handle(Request::JobControl {
+            control: stale.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(rejected["error"]["code"], "stale_attempt");
+    let cancel = JobControl {
+        operation_id: "operator-cancel".into(),
+        action: JobControlAction::Cancel,
+        ..hold.clone()
+    };
+    assert_eq!(
+        runner
+            .handle(Request::JobControl { control: cancel })
+            .await
+            .unwrap()["state"],
+        "cancelled"
+    );
+    drop(runner);
+    let reopened = service(
+        dir.path(),
+        Arc::new(Semaphore::new(0)),
+        Arc::new(Semaphore::new(0)),
+    );
+    assert_eq!(
+        reopened
+            .handle(Request::JobControlReceipt { control: hold })
+            .await
+            .unwrap(),
+        accepted
+    );
+    assert_eq!(
+        reopened
+            .handle(Request::JobControlReceipt { control: stale })
+            .await
+            .unwrap(),
+        rejected
+    );
 }
 struct CloseResource(Arc<AtomicBool>);
 #[async_trait]

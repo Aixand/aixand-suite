@@ -74,6 +74,12 @@ class Client:
         """Reconcile an uncertain native workflow using its existing effect identities."""
         return self.request("resume", id=job_id)
 
+    def control_job(self, control):
+        return self.request("job_control", control=control)
+
+    def control_receipt(self, control):
+        return self.request("job_control_receipt", control=control)
+
     def events(self, job_id, *, after=0, limit=100):
         return self.request("events", id=job_id, after=after, limit=limit)
 

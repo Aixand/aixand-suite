@@ -22,16 +22,32 @@ pub struct Graph {
     pub dependencies: Named<Vec<String>>,
     #[serde(default)]
     pub context: Context,
+    #[serde(
+        default,
+        rename = "retryPolicies",
+        skip_serializing_if = "std::collections::BTreeMap::is_empty"
+    )]
+    pub retry_policies: Named<RetryPolicy>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub groups: Named<Vec<String>>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub identities: Named<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RetryPolicy {
+    pub version: u8,
+    pub max_attempts: u8,
+    pub delay_ms: u32,
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Context {
     pub project_id: Option<String>,
     pub origin_chat_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suite_route: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -152,6 +168,32 @@ impl Graph {
                     return Err(Error::new(
                         "graph",
                         "Final delivery must wait for every other operation",
+                    ));
+                }
+            }
+        }
+        if !graph.retry_policies.is_empty() {
+            if graph.version != 2 || !graph.resumable() {
+                return Err(Error::new(
+                    "retry_policy",
+                    "Operation retry requires a resumable version 2 graph",
+                ));
+            }
+            for (id, policy) in &graph.retry_policies {
+                if policy.version != 1
+                    || !(2..=8).contains(&policy.max_attempts)
+                    || !(1..=60_000).contains(&policy.delay_ms)
+                    || !graph.workflow.body.steps().iter().any(|step| {
+                        step.id() == id
+                            && step.identity().is_some_and(|operation| {
+                                operation.id == "aixand.project.chat"
+                                    && operation.version == "1.0.0"
+                            })
+                    })
+                {
+                    return Err(Error::new(
+                        "retry_policy",
+                        format!("Invalid retry policy for operation {id}"),
                     ));
                 }
             }
@@ -384,11 +426,32 @@ pub async fn validate(graph: &Graph, socket: &Path) -> Result<()> {
         rpc(
             socket,
             "graph_validate",
-            json!({"context":graph.context,"chats":graph.has_chats()}),
+            json!({"context":graph.context,"chats":graph.has_chats(),"delivery":graph.has_delivery()}),
         )
         .await?;
     }
     Ok(())
+}
+
+pub(crate) fn retain_report(checkpoint: &mut Json, id: &str, report: &Json) {
+    checkpoint["graph_reports"][id] = report.clone();
+}
+
+pub(crate) fn record_publication(checkpoint: &mut Json, id: &str, result: &Json) {
+    checkpoint["published"][id] = result.clone();
+    if let Some(reports) = checkpoint
+        .get_mut("graph_reports")
+        .and_then(Json::as_object_mut)
+    {
+        reports.remove(id);
+    }
+}
+
+pub(crate) type ReportWriter = Arc<dyn Fn(&str, &Json) -> Result<()> + Send + Sync>;
+
+pub(crate) struct GraphReports {
+    pub restored: Json,
+    pub persist: ReportWriter,
 }
 
 pub struct Effects {
@@ -398,8 +461,65 @@ pub struct Effects {
     pub observer: Observer,
     pub socket: PathBuf,
     pub control: Option<Arc<crate::plans::PlanControl>>,
+    pub(crate) reports: Option<GraphReports>,
 }
 impl Effects {
+    async fn start_chat(
+        &self,
+        id: &str,
+        args: Json,
+        cancellation: &tokio_util::sync::CancellationToken,
+    ) -> std::result::Result<Json, Failure> {
+        let Some(control) = &self.control else {
+            return self.retry("graph_start", args, cancellation).await;
+        };
+        let checkpoint_failure = |error: Error| Failure::new("effect_uncertain", error.message);
+        let Some(policy) = control.retry_policy(id).map_err(checkpoint_failure)? else {
+            return self.retry("graph_start_v2", args, cancellation).await;
+        };
+        let mut attempt = control
+            .retry_attempt(id, None, &policy)
+            .map_err(checkpoint_failure)?;
+        loop {
+            if attempt.exhausted {
+                return Err(Failure::new(
+                    "retry_exhausted",
+                    "The effect owner rejected every permitted attempt before admission",
+                ));
+            }
+            let remaining = attempt.ready_at.saturating_sub(crate::model::now()).max(0) as u64;
+            tokio::select! {
+                biased;
+                _ = cancellation.cancelled() => return Err(Failure::new("cancelled", "Execution cancelled")),
+                _ = tokio::time::sleep(Duration::from_millis(remaining)) => (),
+            }
+            let progress = tokio::select! {
+                biased;
+                _ = cancellation.cancelled() => return Err(Failure::new("cancelled", "Execution cancelled")),
+                reply = rpc(&self.socket, "graph_start_v2", args.clone()) => reply,
+            };
+            match progress {
+                Ok(result) => return Ok(result),
+                Err(error) if error.code == "retryable_effect_rejected" => {
+                    attempt = control
+                        .retry_attempt(id, Some(attempt.ordinal), &policy)
+                        .map_err(checkpoint_failure)?;
+                }
+                Err(error)
+                    if transient(&error)
+                        || error.code.starts_with("suite_")
+                        || error.code == "effect_failed" =>
+                {
+                    return Err(Failure::new(
+                        "effect_uncertain",
+                        "Chat admission is unconfirmed; reconcile the recorded attempt",
+                    ));
+                }
+                Err(error) => return Err(failure(error)),
+            }
+        }
+    }
+
     async fn retry(
         &self,
         op: &str,
@@ -451,7 +571,11 @@ impl Binding for Effects {
                     args
                 } else { args };
                 let args = match &self.control { Some(control)=>control.request(&id,&args).map_err(failure)?,None=>args };
-                let mut progress = self.retry(if self.control.is_some() {"graph_start_v2"} else {"graph_start"}, args, &context.cancellation).await?;
+                let stored = self.reports.as_ref().and_then(|reports| reports.restored.get(&id));
+                let mut progress = match stored {
+                    Some(report) => report.clone(),
+                    None => self.start_chat(&id, args, &context.cancellation).await?,
+                };
                 let mut previous = Json::Null;
                 loop {
                     let event = json!({"event":"chat_step","invocation":id,"status":progress["state"],"chat_id":progress["chat_id"],"error":progress["error"],
@@ -459,7 +583,19 @@ impl Binding for Effects {
                     if event != previous { (self.observer)(event.clone()); previous = event; }
                     match progress["state"].as_str() {
                         Some("completed" | "failed") => {
-                            self.retry("ack_result", json!({"job_id":self.job_id,"step_id":id}), &context.cancellation).await?;
+                            if stored.is_none() && let Some(reports) = &self.reports {
+                                (reports.persist)(&id, &progress)
+                                    .map_err(|error| Failure::new("effect_uncertain", error.message))?;
+                            }
+                            self.retry("ack_result", json!({"job_id":self.job_id,"step_id":id}), &context.cancellation)
+                                .await
+                                .map_err(|error| {
+                                    if error.code == "cancelled" {
+                                        error
+                                    } else {
+                                        Failure::new("effect_uncertain", error.message)
+                                    }
+                                })?;
                             if progress["state"] == "failed" { return Err(Failure::new("task_failed", progress["error"].as_str().unwrap_or("Project chat failed"))); }
                             break;
                         },

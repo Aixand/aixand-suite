@@ -10,7 +10,7 @@ export type GraphWorkflow = {
   dependencies: Record<string, string[]>;
   groups?: Record<string, string[]>;
   identities?: Record<string, string>;
-  context: { projectId?: string; originChatId?: string; permissionMode?: PermissionMode; permissionSource?: string;
+  context: { projectId?: string; originChatId?: string; suiteRoute?: string; permissionMode?: PermissionMode; permissionSource?: string;
     provider?: string; backend?: string; sdkApprovalPolicy?: 'ask' | 'deny';
     requireExplicitAccess?: boolean; profileSelection?: ProfileSelection; profileRequirements?: import('../ir').Json; resourceCapture?: 'stage' | 'workflow';
     chatPolicies?: Record<string, { permissionMode?: PermissionMode; sdkApprovalPolicy?: 'ask' | 'deny'; permissionSource?: string; profileSelection?: ProfileSelection; profileRequirements?: import('../ir').Json }> };

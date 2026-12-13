@@ -146,6 +146,8 @@ The dry run requires the configured Undercurrent daemon and starts no services.
 Follow [development](docs/development/README.md), [dependency ownership](docs/development/dependencies.md)
 and [component setup](docs/README.md#find-a-component).
 
+Conductor owns Workflow IR source. Suite builds against a local copy pinned to a checksum-qualified Conductor artifact. See [Workflow IR source](workflow/IR_SOURCE.md) for verification and updates.
+
 ## Documentation
 
 [Documentation home](docs/README.md) organizes installation, task guides,

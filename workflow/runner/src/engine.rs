@@ -118,7 +118,9 @@ impl IrEngine {
 
     #[cfg(feature = "sdk")]
     pub fn with_sdk(config: aixand_ir_aixand::Config) -> Result<Self> {
-        config.initialize_python().map_err(|e| Error::new(&e.code, e.message))?;
+        config
+            .initialize_python()
+            .map_err(|e| Error::new(&e.code, e.message))?;
         let mut engine = Self::verifier()?;
         engine.fingerprint = digest(&json!({"engine":engine.fingerprint,"sdk_config":config}))?;
         engine.graph_fingerprint =
@@ -232,6 +234,39 @@ impl IrEngine {
         Ok((Runner::new(self.catalogs.clone(), bindings), scope))
     }
 
+    async fn finish_graph_failure(
+        &self,
+        graph: &crate::graph::Graph,
+        job: &str,
+        mut failure: Failure,
+    ) -> Failure {
+        for step in graph.workflow.body.operations().into_iter().filter(|step| {
+            step.identity()
+                .is_some_and(|op| op.id == "aixand.project.chat")
+        }) {
+            if let Err(error) = crate::graph::rpc(
+                &self.suite_socket,
+                "cancel",
+                json!({"job_id":job,"step_id":step.id()}),
+            )
+            .await
+            {
+                failure
+                    .cleanup_errors
+                    .push(Failure::new("effect_uncertain", error.message));
+            }
+        }
+        if graph.has_delivery() && failure.code != "cancelled" {
+            let args = json!({"job_id":job,"context":graph.context,"title":graph.workflow.name,"value":format!("Workflow could not finish: {}", failure.message),"failed":true});
+            if let Err(error) = crate::graph::rpc(&self.suite_socket, "graph_publish", args).await {
+                failure
+                    .cleanup_errors
+                    .push(Failure::new(&error.code, error.message));
+            }
+        }
+        failure
+    }
+
     async fn execute_ir(
         &self,
         submission: Submission,
@@ -281,7 +316,7 @@ impl Engine for IrEngine {
         }
     }
     fn capabilities(&self) -> Value {
-        json!({"workflow_graphs":[1,2],"workflow_amendments":[2],"workflow_continuations":[1],"workflow_edits_adoption":[1],"resource_capture_policies":["stage","workflow"]})
+        json!({"workflow_graphs":[1,2],"workflow_amendments":[2],"workflow_continuations":[1],"workflow_edits_adoption":[1],"workflow_binding_retry":[1],"resource_capture_policies":["stage","workflow"]})
     }
     fn resumable(&self, submission: &Submission) -> bool {
         submission.workflow["format"] == crate::graph::FORMAT
@@ -301,6 +336,45 @@ impl Engine for IrEngine {
         }
         let graph = crate::graph::Graph::parse(&submission.workflow)
             .map_err(|error| Failure::new(&error.code, error.message))?;
+        let resumable = graph.resumable();
+        if resumable && let Some(failure) = journal.checkpoint.get("graph_failure") {
+            let failure = serde_json::from_value(failure.clone())
+                .map_err(|_| Failure::new("effect_uncertain", "Saved graph failure is invalid"))?;
+            return Err(self
+                .finish_graph_failure(&graph, &journal.job_id, failure)
+                .await);
+        }
+        let restored = if resumable {
+            journal
+                .checkpoint
+                .get("published")
+                .cloned()
+                .unwrap_or(json!({}))
+        } else {
+            json!({})
+        };
+        let restored_reports = journal
+            .checkpoint
+            .get("graph_reports")
+            .cloned()
+            .unwrap_or(json!({}));
+        let checkpoint = Arc::new(std::sync::Mutex::new(journal.checkpoint));
+        let report_checkpoint = checkpoint.clone();
+        let report_writer = journal.persist.clone();
+        let report_control = journal.control.clone();
+        let reports = crate::graph::GraphReports {
+            restored: restored_reports,
+            persist: Arc::new(move |id, report| {
+                if let Some(control) = &report_control {
+                    return control.record_graph_report(id, report);
+                }
+                let mut checkpoint = report_checkpoint
+                    .lock()
+                    .map_err(|_| Error::new("checkpoint", "Checkpoint lock failed"))?;
+                crate::graph::retain_report(&mut checkpoint, id, report);
+                report_writer(&checkpoint)
+            }),
+        };
         let effects = Arc::new(crate::graph::Effects {
             job_id: journal.job_id.clone(),
             context: graph.context.clone(),
@@ -312,6 +386,7 @@ impl Engine for IrEngine {
                 .cloned()
                 .unwrap_or(json!({})),
             control: journal.control.clone(),
+            reports: Some(reports),
         });
         let (runner, scope) = self
             .prepare(
@@ -335,18 +410,6 @@ impl Engine for IrEngine {
             Event::BranchEvaluated {invocation,result,selected} => json!({"event":"branch_evaluated","invocation":invocation,"result":result,"selected":selected}),
             Event::Completed => json!({"event":"completed"}),
         }));
-        let resumable = graph.resumable();
-        let checkpoint = Arc::new(std::sync::Mutex::new(journal.checkpoint));
-        let restored = if resumable {
-            checkpoint
-                .lock()
-                .map_err(|_| Failure::new("checkpoint", "Checkpoint lock failed"))?
-                .get("published")
-                .cloned()
-                .unwrap_or(json!({}))
-        } else {
-            json!({})
-        };
         let saved = checkpoint.clone();
         let persist = journal.persist.clone();
         let publish = Arc::new(move |id: &str, outputs: &Value| {
@@ -354,10 +417,7 @@ impl Engine for IrEngine {
                 let mut value = saved
                     .lock()
                     .map_err(|_| Failure::new("checkpoint", "Checkpoint lock failed"))?;
-                if value.get("published").is_none() {
-                    value["published"] = json!({});
-                }
-                value["published"][id] = outputs.clone();
+                crate::graph::record_publication(&mut value, id, outputs);
                 persist(&value).map_err(|error| Failure::new(&error.code, error.message))?;
             }
             Ok(())
@@ -429,41 +489,28 @@ impl Engine for IrEngine {
             && result
                 .as_ref()
                 .is_err_and(|error| error.code == "effect_uncertain");
-        if result.is_err() && graph.has_chats() && !reconcile {
-            for step in graph.workflow.body.operations() {
-                if step
-                    .identity()
-                    .is_some_and(|op| op.id == "aixand.project.chat")
-                    && let Err(error) = crate::graph::rpc(
-                        &self.suite_socket,
-                        "cancel",
-                        json!({"job_id":journal.job_id,"step_id":step.id()}),
-                    )
-                    .await
-                    && let Err(primary) = &mut result
-                {
-                    primary
-                        .cleanup_errors
-                        .push(Failure::new("effect_uncertain", error.message));
-                }
-            }
+        let Err(error) = result else {
+            return result;
+        };
+        if reconcile {
+            return Err(error);
         }
-        if let Err(error) = &result
-            && graph.has_delivery()
-            && error.code != "cancelled"
-            && !reconcile
-        {
-            let args = json!({"job_id":journal.job_id,"context":graph.context,"title":graph.workflow.name,"value":format!("Workflow could not finish: {}", error.message),"failed":true});
-            if let Err(delivery) =
-                crate::graph::rpc(&self.suite_socket, "graph_publish", args).await
-                && let Err(primary) = &mut result
-            {
-                primary
-                    .cleanup_errors
-                    .push(Failure::new(&delivery.code, delivery.message));
-            }
+        if graph.resumable() && error.code != "cancelled" {
+            let record = if let Some(control) = &journal.control {
+                control.record_graph_failure(&error)
+            } else {
+                let mut checkpoint = checkpoint
+                    .lock()
+                    .map_err(|_| Failure::new("effect_uncertain", "Checkpoint lock failed"))?;
+                checkpoint["graph_failure"] = serde_json::to_value(&error)
+                    .map_err(|error| Failure::new("effect_uncertain", error.to_string()))?;
+                (journal.persist)(&checkpoint)
+            };
+            record.map_err(|error| Failure::new("effect_uncertain", error.message))?;
         }
-        result
+        Err(self
+            .finish_graph_failure(&graph, &journal.job_id, error)
+            .await)
     }
 
     async fn preflight(&self, submission: &Submission) -> Result<()> {
@@ -480,6 +527,7 @@ impl Engine for IrEngine {
                     .cloned()
                     .unwrap_or(json!({})),
                 control: None,
+                reports: None,
             });
             let (runner, scope) = self
                 .prepare(
@@ -543,6 +591,7 @@ impl Engine for IrEngine {
                     .cloned()
                     .unwrap_or(json!({})),
                 control: None,
+                reports: None,
             })
         });
         let (runner, scope) = self

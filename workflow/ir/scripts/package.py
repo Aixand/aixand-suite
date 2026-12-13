@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Build and verify an independent, checksum-qualified IR source distribution.
 
-Optionally include Runner, rewriting only its development IR dependency paths in
-the artifact. No package registry, provider, Suite service, or credential is used.
+Optionally include Runner and its product inputs. No package registry, provider,
+Suite service, or credential is used to verify the source archive.
 """
 from __future__ import annotations
 
@@ -15,12 +15,16 @@ from pathlib import Path, PurePosixPath
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
-EXCLUDED = {"target", ".git", ".venv", "__pycache__", ".pytest_cache", ".ruff_cache"}
+EXCLUDED = {"target", ".git", ".venv", "__pycache__", ".pytest_cache", ".ruff_cache", ".runner", "build", "dist"}
+RUNNER_ENTRIES = [".github", ".gitignore", ".python-version", "Cargo.toml", "Cargo.lock", "README.md", "LICENSE",
+                  "dev.sh", "dev.ps1", "docs", "examples", "installation.toml", "licenses", "pyproject.toml",
+                  "python", "rust-toolchain.toml", "rustfmt.toml", "scripts", "src", "tests", "tools"]
 
 
 def files(root, entries):
@@ -32,7 +36,8 @@ def files(root, entries):
         selected = [source] if source.is_file() else sorted(source.rglob("*"))
         for path in selected:
             relative = path.relative_to(root)
-            if any(part in EXCLUDED for part in relative.parts):
+            if any(part in EXCLUDED or part.endswith((".pyc", ".egg-info"))
+                   or part == ".env" or part.startswith(".env.") for part in relative.parts):
                 continue
             if path.is_symlink():
                 raise ValueError(f"Source distributions reject symlinks: {relative}")
@@ -54,15 +59,11 @@ def collect(root=ROOT, runner=None):
     prefix = "aixand-ir-" + version
     if runner is not None:
         runner = runner.resolve()
-        runner_files = files(runner, ["Cargo.toml", "Cargo.lock", "README.md", "LICENSE", "src", "tests", "examples", "python"])
-        manifest, executable = runner_files["Cargo.toml"]
-        manifest = re.sub(rb'path = "\.\./ir/crates/([^"/]+)"', rb'path = "../ir/crates/\1"', manifest)
-        if b"aixand-suite" in manifest:
-            raise ValueError("Runner manifest retains a Suite checkout dependency")
-        runner_files["Cargo.toml"] = manifest, executable
+        runner_files = files(runner, RUNNER_ENTRIES)
+        support = files(runner.parents[1], ["scripts/runtime/dependencies.py", "scripts/runtime/dependencies.lock.json"])
         entries = {**{"ir/" + name: value for name, value in entries.items()},
-                   **{"runner/" + name: value for name, value in runner_files.items()}}
-        runner_version = tomllib.loads(manifest.decode())["package"]["version"]
+                   **{"runner/" + name: value for name, value in runner_files.items()}, **support}
+        runner_version = tomllib.loads(runner_files["Cargo.toml"][0].decode())["package"]["version"]
         packages.append({"name": "aixand-job-runner", "version": runner_version})
         prefix = "aixand-runtime-source-" + version
     checksums = {name: hashlib.sha256(content).hexdigest() for name, (content, _) in entries.items()}
@@ -97,7 +98,35 @@ def package(output, *, runner=None, root=ROOT):
     return output / "manifest.json"
 
 
-def verify(artifact, *, check=False, target=None):
+def stage_runner(base, platform_archive):
+    """Restore the source layout Cargo and Runner's product scripts expect."""
+    if platform_archive is None:
+        raise ValueError("Runner qualification requires --undercurrent-archive with the pinned source tarball")
+    lock = json.loads((base / "scripts/runtime/dependencies.lock.json").read_text(encoding="utf-8"))
+    expected = lock["sources"]["undercurrent"]["sha256"]
+    if hashlib.sha256(platform_archive.read_bytes()).hexdigest() != expected:
+        raise ValueError("Undercurrent source checksum mismatch")
+    with tempfile.TemporaryDirectory(prefix=".platform-", dir=base) as temporary:
+        platform = Path(temporary)
+        with tarfile.open(platform_archive) as bundle:
+            for member in bundle.getmembers():
+                if not (member.isfile() or member.isdir()) or "\\" in member.name or ":" in member.name:
+                    raise ValueError("Invalid Undercurrent source archive entry")
+            bundle.extractall(platform, filter="data")
+        roots = list(platform.iterdir())
+        if len(roots) != 1 or not (roots[0] / "crates/undercurrent-platform-windows/Cargo.toml").is_file():
+            raise ValueError("Undercurrent source archive is missing its Windows adapter")
+        roots[0].rename(base / "undercurrent")
+
+    workspace = base / "conductor"
+    (workspace / "workflow").mkdir(parents=True)
+    for name in ("ir", "runner"):
+        (base / name).rename(workspace / "workflow" / name)
+    (base / "scripts").rename(workspace / "scripts")
+    return workspace / "workflow"
+
+
+def verify(artifact, *, check=False, target=None, undercurrent_archive=None):
     artifact = artifact.resolve()
     manifest = json.loads((artifact / "manifest.json").read_text())
     if manifest.get("schema") != "aixand-ir/artifact-1":
@@ -110,7 +139,7 @@ def verify(artifact, *, check=False, target=None):
         raise ValueError("Source archive checksum mismatch")
     release = manifest["release"]
     prefix = release["root"]
-    if PurePosixPath(prefix).name != prefix or prefix in ("", ".", ".."):
+    if PurePosixPath(prefix).name != prefix or prefix in ("", ".", "..") or "\\" in prefix or ":" in prefix:
         raise ValueError("Invalid release root")
     observed = {}
     with tempfile.TemporaryDirectory(prefix="aixand-ir-qualification-") as temporary:
@@ -118,7 +147,8 @@ def verify(artifact, *, check=False, target=None):
         with tarfile.open(archive) as bundle:
             for member in bundle:
                 path = PurePosixPath(member.name)
-                if not member.isfile() or path.is_absolute() or ".." in path.parts or path.parts[0] != prefix:
+                if (not member.isfile() or path.is_absolute() or ".." in path.parts or not path.parts
+                        or path.parts[0] != prefix or "\\" in member.name or ":" in member.name):
                     raise ValueError("Invalid source archive entry")
                 relative = PurePosixPath(*path.parts[1:]).as_posix()
                 if relative in observed or relative == ".":
@@ -137,18 +167,20 @@ def verify(artifact, *, check=False, target=None):
             raise ValueError("Source file checksums differ from the release manifest")
         if check:
             base = directory / prefix
-            ir = base / "ir" if release["runner"] else base
+            workflow = stage_runner(base, undercurrent_archive) if release["runner"] else None
+            ir = workflow / "ir" if workflow is not None else base
             command = ["cargo", "test", "--quiet", "--offline", "--locked", "--manifest-path", str(ir / "Cargo.toml"),
                        "-p", "aixand-ir", "-p", "aixand-ir-runner", "-p", "aixand-ir-verifier"]
             if target:
                 command += ["--target-dir", str(target.resolve())]
             subprocess.run(command, cwd=base, check=True)
-            if release["runner"]:
-                command = ["cargo", "test", "--quiet", "--offline", "--locked", "--manifest-path", str(base / "runner/Cargo.toml"),
-                           "--test", "jobs", "--test", "graph", "--test", "workflow_transport"]
+            if workflow is not None:
+                runner = workflow / "runner"
+                command = ["cargo", "test", "--quiet", "--offline", "--locked", "--all-targets", "--manifest-path", str(runner / "Cargo.toml")]
                 if target:
                     command += ["--target-dir", str(target.resolve())]
-                subprocess.run(command, cwd=base, check=True)
+                subprocess.run(command, cwd=runner, check=True)
+                subprocess.run([sys.executable, "-B", str(runner / "scripts/third_party_licenses.py"), "check"], cwd=runner, check=True)
     return release
 
 
@@ -162,11 +194,12 @@ def main():
     qualify.add_argument("artifact", type=Path)
     qualify.add_argument("--check", action="store_true")
     qualify.add_argument("--target-dir", type=Path)
+    qualify.add_argument("--undercurrent-archive", type=Path)
     args = parser.parse_args()
     if args.action == "package":
         print(package(args.output, runner=args.runner_source))
     else:
-        release = verify(args.artifact, check=args.check, target=args.target_dir)
+        release = verify(args.artifact, check=args.check, target=args.target_dir, undercurrent_archive=args.undercurrent_archive)
         print(json.dumps({"status": "verified", "version": release["version"],
             "packages": release["packages"], "files": len(release["files"]),
             "build_checked": args.check}, sort_keys=True))

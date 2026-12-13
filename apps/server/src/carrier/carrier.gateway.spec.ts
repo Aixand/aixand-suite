@@ -61,3 +61,18 @@ it('returns a task read failure without sending it to the mailbox adapter', asyn
     expect(f.carrier.request).not.toHaveBeenCalled();
   } finally { f.socket.emit('close'); }
 });
+
+it('exposes the supervision readiness check only through the private command source', async () => {
+  const f = fixture();
+  try {
+    await settle();
+    f.carrier.request.mockResolvedValue({ available: true });
+    const source = f.agents.setCommandSource.mock.calls[0]![0];
+    await expect(source('carrier-observation-capability', {})).resolves.toEqual({ available: true });
+    expect(f.carrier.request).toHaveBeenCalledOnce();
+    expect(f.carrier.request).toHaveBeenCalledWith('supervision_observation_capability', {});
+    f.send('supervision_observation_capability', {});
+    expect(JSON.parse(f.socket.send.mock.calls.at(-1)![0])).toMatchObject({ type: 'error', code: 'invalid_request' });
+    expect(f.carrier.request).toHaveBeenCalledOnce();
+  } finally { f.socket.emit('close'); }
+});

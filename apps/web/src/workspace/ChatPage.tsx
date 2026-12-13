@@ -588,6 +588,7 @@ function ChatSurface({ workspace: w, navigate, chatId, supervisionId, supervisin
   const showConnectionNotice = transportUnavailable || needsChatRecovery
   const connectionWarning = transportUnavailable ? w.agents.connectionRecovery.exhausted : needsChatRecovery && chatRecovery.exhausted
   const connectionAttempt = transportUnavailable ? w.agents.connectionRecovery.attempt : chatRecovery.attempt
+  const connectionAttemptLimit = transportUnavailable ? w.agents.connectionRecovery.maxAttempts : 3
   const connectionError = transportUnavailable ? w.agents.error : activeChat?.sessionRecovery?.message || chatRecovery.error || chatOpenError || activeChat?.error
   useLayoutEffect(() => {
     if (surface === 'home' && !activePreview?.chat) return
@@ -1487,6 +1488,7 @@ function ChatSurface({ workspace: w, navigate, chatId, supervisionId, supervisin
   }
 
   function renderHistory() {
+    const archivedMonitors = supervisionFilter ? w.command.monitors.filter(monitor => monitor.legacyReadOnly) : []
     return <div className="command-history workspace-sidebar__content">
       <WorkspaceSidebarHeader title="Chats" actions={<ChatSearch search={w.chats.search}
         localItems={history.map(item => ({ chatId: item.id, itemId: null, title: item.prompt.split('\n')[0],
@@ -1509,6 +1511,12 @@ function ChatSurface({ workspace: w, navigate, chatId, supervisionId, supervisin
           const state = w.chatComposers.forConversation(item.id).getSnapshot()
           if (!state.sending && !state.actionBusy) setDeletingPreview(item)
         }} />
+      {!!archivedMonitors.length && <details>
+        <summary>Archived supervision</summary>
+        <ul>{archivedMonitors.map(monitor => <li key={monitor.id}>
+          <a href={`#/chat/supervision/${monitor.id}`}>{monitor.title}</a>
+        </li>)}</ul>
+      </details>}
     </div>
   }
 
@@ -1897,8 +1905,8 @@ function ChatSurface({ workspace: w, navigate, chatId, supervisionId, supervisin
     id: 'connection', label: 'Chat connection', className: transportUnavailable ? 'command-workspace-connection' : undefined,
     tone: connectionWarning ? 'error' : needsChatRecovery ? 'warning' : 'info', blocking: true, priority: -1,
     title: connectionWarning ? 'Chat connection unavailable.' :
-      `${w.agents.status === 'connecting' && !w.agents.error && !connectionAttempt ? 'Connecting…' : 'Reconnecting…'}${connectionAttempt ? ` Attempt ${connectionAttempt} of 3.` : ''}`,
-    description: connectionWarning ? 'We couldn’t reconnect after 3 attempts. Your draft and saved messages are kept.' : undefined,
+      `${w.agents.status === 'connecting' && !w.agents.error && !connectionAttempt ? 'Connecting…' : 'Reconnecting…'}${connectionAttempt ? ` Attempt ${connectionAttempt} of ${connectionAttemptLimit}.` : ''}`,
+    description: connectionWarning ? `We couldn’t reconnect after ${connectionAttemptLimit} attempts. Your draft and saved messages are kept.` : undefined,
     details: connectionWarning ? connectionError ?? undefined : undefined, detailsLabel: 'Connection details',
     actions: connectionWarning ? [
       { label: transportUnavailable ? 'Retry connection' : 'Retry chat connection', onPress: () => {
@@ -2229,6 +2237,8 @@ function ChatSurface({ workspace: w, navigate, chatId, supervisionId, supervisin
           onWorkflowAction={(workflow, action) => w.chats.workflowAction(activeChat.id, workflow.id ?? workflow.key, action)}
           onViewWorkflow={(key) => navigate(`workflows/runs/${encodeURIComponent(key)}`)}
           onOpenChat={(id) => { revealHistoryItem(id); navigate(`chat/${id}`) }}
+          onAnswerDelegated={(childChatId, id, values) =>
+            chatAction(() => w.chats.answer({ key: requestId(), chatId: childChatId, requestId: id, ...values }), true)}
           onAnswer={(requestIdValue, values) => chatAction(() => w.chats.answer({ key: requestId(), chatId: activeChat.id, requestId: requestIdValue, ...values }), Boolean(values.answers))} /> : activePreview?.chat ?
           <section className="command-conversation" aria-label="Agent conversation">
             {connectionWarning ? <p>Reconnect to load this conversation.</p>

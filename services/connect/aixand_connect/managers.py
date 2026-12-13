@@ -138,13 +138,20 @@ class Managers:
                   'cancel': {'turnId', 'operationId'}, 'respond': {'requestId', 'response', 'operationId'},
                   'commands': set(), 'configuration': set(), 'command': {'name', 'arguments', 'operationId'},
                   'set_config': {'configId', 'value', 'operationId'}}
-        create_fields = set(args) - {'resources'} if method == 'create' else set(args)
+        create_fields = set(args) - {'resources', 'expectedEnvironmentId'} if method == 'create' else set(args)
+        if method == 'history_page' and 'supervisionEvents' in args:
+            if type(args['supervisionEvents']) is not bool:
+                raise ConnectError('Invalid managed history projection')
+            create_fields.remove('supervisionEvents')
         selection_create = method == 'create' and create_fields == {'profileSelection', 'cwd', 'permissionMode'}
         if method not in fields or (create_fields != fields[method] and not selection_create):
             raise ConnectError('Unsupported managed operation or arguments')
         if method == 'create':
             if 'resources' in args and (not isinstance(args['resources'], dict) or len(json.dumps(args['resources']).encode()) > 262144):
                 raise ConnectError('Invalid resource request')
+            expected = args.get('expectedEnvironmentId')
+            if 'expectedEnvironmentId' in args and (not isinstance(expected, str) or not 1 <= len(expected) <= 256):
+                raise ConnectError('Invalid expected environment identity')
             policy = profile_selection.validate(args['profileSelection'] if selection_create else {'mode': 'specific', 'profile': args['profile']})
             if policy['mode'] == 'direct':
                 raise ConnectError('Direct Codex does not use the manager session API')

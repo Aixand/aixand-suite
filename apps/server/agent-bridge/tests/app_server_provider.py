@@ -46,7 +46,8 @@ async def captured_call(thread, server, name, arguments, *, expect_error=False):
         content = result.get('structuredContent')
         if content is None:
             content = json.loads(next(item['text'] for item in result['content'] if item['type'] == 'text'))
-        thread.setdefault('mcpCalls', []).append({'server': server, 'name': name, 'arguments': arguments, 'result': content, 'expectedError': expect_error})
+        recorded = {key: value for key, value in arguments.items() if key != 'authority'}
+        thread.setdefault('mcpCalls', []).append({'server': server, 'name': name, 'arguments': recorded, 'result': content, 'expectedError': expect_error})
         return content
     finally:
         process.stdin.close()
@@ -59,6 +60,8 @@ async def captured_call(thread, server, name, arguments, *, expect_error=False):
 
 
 async def serve(path):
+    evidence_config = Path(__file__).with_name('offline-provider-evidence.json')
+    evidence = json.loads(evidence_config.read_text()) if evidence_config.exists() else {}
     saved_threads = home / 'fixture-threads.json'
     threads = json.loads(saved_threads.read_text()) if saved_threads.exists() else {}
     owned_threads = set()
@@ -99,9 +102,8 @@ async def serve(path):
     def save():
         # Separate captured executions can have independent native homes. Keep
         # browser evidence per thread, without concurrent whole-file overwrites.
-        evidence_config = Path(__file__).with_name('offline-provider-evidence.json')
-        if evidence_config.exists():
-            registry = Path(json.loads(evidence_config.read_text())['directory'])
+        if evidence.get('directory'):
+            registry = Path(evidence['directory'])
             registry.mkdir(parents=True, exist_ok=True)
             auth = (home / 'auth.json').read_text() if (home / 'auth.json').exists() else ''
             for key in owned_threads:
@@ -141,109 +143,91 @@ async def serve(path):
             except Exception:
                 pass
 
-    async def architecture_continuation(thread_id, value, context):
-        """Scripted offline model: exercise real tools and durable result wakeups."""
-        monitor = context['monitorId']
-        memory = json.loads(context['memory']) if context.get('memory') else {}
-        state, evidence = 'waiting', []
-        stage = memory.get('stage', 'audit')
-        if stage == 'audit':
-            projects = await tool_call(thread_id, value['id'], 'list_projects', {'query': 'Undercurrent'}, 'architecture-projects-' + value['id'])
-            memory['projectId'] = projects['projects'][0]['id']
-            audit = await tool_call(thread_id, value['id'], 'start_project_chat', {
-                'projectId': memory['projectId'], 'title': 'Undercurrent architecture auditor',
-                'instruction': 'slow architecture audit fixture'}, 'architecture-audit-' + value['id'])
-            memory.update(stage='verify', auditor=audit['chatId'], awaiting=audit['id'])
-            progress = 'Waiting for the architecture auditor.'
+    async def continue_supervision(thread, context):
+        """Exercise the captured Conductor tools on one bounded evaluation."""
+        mandate = json.loads(context['instruction'].split('Fixture supervision: ', 1)[1])
+        memory = json.loads(context['memory']) if context['memory'] else {}
+        stage = memory.get('stage', 'first')
+        authority = {key: context[key] for key in ('monitorId', 'authority')}
+
+        async def call(name, **arguments):
+            return await captured_call(thread, 'agent_manager_suite_tools', name, {**authority, **arguments})
+
+        async def observed_report():
+            for observation in context['observations']:
+                if observation['outcome'] == 'operator':
+                    continue
+                chunks, offset = [], 0
+                while offset is not None:
+                    page = await call('read_monitor_evidence', evidenceId=observation['id'], offset=offset)
+                    chunks.append(page['text'])
+                    offset = page['nextOffset']
+                report = json.loads(''.join(chunks))
+                if memory.get('turnId') and report.get('turn_id') == memory['turnId']:
+                    return observation['id'], report['final_text']
+                if memory.get('assignmentId') and report.get('assignmentId') == memory['assignmentId']:
+                    assert report['attemptId'] == memory['attemptId'] and report['result']['carrierMessageId'] > 0, report
+                    return observation['id'], report['result']['report']
+            raise AssertionError('The saved turn or delegation is missing from the wakeup')
+
+        async def follow_up(text):
+            result = await call('follow_up_monitor', chatId=mandate['chatId'], text=text)
+            receipt = result['receipt']
+            assert receipt and receipt['turnId'], result
+            return receipt['turnId']
+
+        architecture = mandate['scenario'] == 'architecture'
+        state, evidence = 'waiting', memory.get('evidence', [])
+        if stage == 'first':
+            message = 'slow architecture audit fixture' if architecture else 'slow command checkout implementation'
+            memory = {'stage': 'verify', 'turnId': await follow_up(message)}
+            progress = 'Waiting for the original work to finish.'
+        elif stage == 'verify':
+            identifier, report = await observed_report()
+            assert ('Architecture audit:' if architecture else 'checkout implementation') in report, report
+            objective = 'slow architecture verifier fixture' if architecture else 'slow checkout audit fixture'
+            result = await call('delegate_monitor_task', objective=objective, title='Independent verification')
+            receipt = result['receipt']
+            assert receipt and receipt['assignmentId'] and receipt['attemptId'], result
+            memory = {'stage': 'brief' if architecture else 'finish',
+                      'assignmentId': receipt['assignmentId'], 'attemptId': receipt['attemptId'],
+                      'evidence': [identifier]}
+            progress = 'Waiting for independent verification.'
         else:
-            kind = 'receipt' if stage == 'deliver' else 'delegation'
-            observation = next(row for row in context['observations'] if row['kind'] == kind and row['targetId'] == memory['awaiting'])
-            chunks, offset = [], 0
-            while True:
-                page = await tool_call(thread_id, value['id'], 'read_monitor_evidence', {
-                    'monitorId': monitor, 'evidenceId': observation['evidenceId'], 'offset': offset}, 'architecture-report-' + value['id'] + '-' + str(offset))
-                chunks.append(page['text'])
-                if page['nextOffset'] is None:
-                    break
-                offset = page['nextOffset']
-            report = ''.join(chunks)
-            if stage == 'verify':
-                verifier = await tool_call(thread_id, value['id'], 'start_project_chat', {
-                    'projectId': memory['projectId'], 'title': 'Independent architecture verifier',
-                    'instruction': 'slow architecture verifier fixture'}, 'architecture-verify-' + value['id'])
-                memory.update(stage='brief', awaiting=verifier['id'])
-                progress = 'Waiting for independent verification.'
-            elif stage == 'brief':
-                assert 'confirmed' in report.lower(), report
-                receipt = await tool_call(thread_id, value['id'], 'send_chat_message', {
-                    'chatId': memory['auditor'], 'text': 'slow architecture brief fixture'}, 'architecture-brief-' + value['id'], 'aixand_conversations')
-                assert receipt.get('completionWatch'), receipt
-                memory.update(stage='deliver', awaiting=receipt['messageId'])
+            identifier, report = await observed_report()
+            evidence = [*evidence, identifier]
+            if stage == 'brief':
+                assert 'Confirmed:' in report, report
+                memory = {'stage': 'finish', 'turnId': await follow_up('slow architecture brief fixture'),
+                          'evidence': evidence}
                 progress = 'Waiting for the original auditor to return its brief.'
             else:
-                try:
-                    report = json.loads(report)['report']
-                except (ValueError, KeyError, TypeError):
-                    pass
-                state, evidence = 'completed', [observation['evidenceId']]
-                memory.update(stage='done')
-                progress = report
-        await tool_call(thread_id, value['id'], 'checkpoint_monitor', {'monitorId': monitor, 'state': state,
-            'progress': progress, 'memory': json.dumps(memory), 'evidence': evidence}, 'architecture-checkpoint-' + value['id'])
+                assert ('Architecture brief:' if architecture else 'Checkout audit:') in report, report
+                state, memory = 'completed', {'stage': 'done'}
+                progress = report if architecture else 'Checkout requirements verified.'
+        await call('checkpoint_monitor', state=state, progress=progress, memory=json.dumps(memory), evidence=evidence)
 
     async def turn(thread_id, value, prompt):
         try:
-            user = {"id": "user-" + value["id"], "type": "userMessage", "content": [{"type": "text", "text": prompt}]}
+            context = (json.loads(prompt.split('\n', 1)[1])
+                       if prompt.startswith('Evaluate the saved mandate during this turn.') else None)
+            display = json.dumps({key: item for key, item in context.items() if key != 'authority'}) if context else prompt
+            user = {"id": "user-" + value["id"], "type": "userMessage", "content": [{"type": "text", "text": display}]}
             value["items"].append(user)
             save()
             await broadcast("item/started", {"threadId": thread_id, "turnId": value["id"], "item": user})
-            if prompt.lower().startswith('i want you to spawn a chat for undercurrent'):
-                projects = await tool_call(thread_id, value['id'], 'list_projects', {'query': 'Undercurrent'}, 'architecture-source-project-' + value['id'])
-                await tool_call(thread_id, value['id'], 'create_monitor', {'title': 'Undercurrent architecture review',
-                    'instruction': prompt, 'projectId': projects['projects'][0]['id']}, 'architecture-create-' + value['id'])
-                prompt = 'I will audit the architecture, independently verify it, and return the original auditor’s brief as results arrive.'
-            if prompt.startswith('supervise checkout '):
-                link = re.search(r'#/chat/([a-f0-9-]{36})', prompt)
-                watched = link.group(1) if link else prompt.rsplit(' ', 1)[1]
-                await tool_call(thread_id, value['id'], 'create_monitor', {
-                    'title': 'Finish checkout', 'instruction': 'Complete checkout requirements, then independently audit the implementation.',
-                    'permissionMode': 'read-only', 'watches': [{'kind': 'chat', 'targetId': watched}],
-                }, 'create-monitor-' + value['id'])
-                prompt = 'I will supervise checkout and verify it with an independent audit.'
-            if '"executionId":' in prompt and '"title": "Undercurrent architecture review"' in prompt:
-                context = json.loads(prompt[prompt.rfind('\n\n{') + 2:])
-                await architecture_continuation(thread_id, value, context)
-                prompt = 'Architecture supervision checkpoint saved'
-            if '"executionId":' in prompt and 'persistent autonomous monitor' in prompt:
-                context = json.loads(prompt[prompt.rfind('\n\n{') + 2:])
-                monitor_id = context['monitorId']
-                memory = context.get('memory', '')
-                watched = next(row['targetId'] for row in context['watches'] if row['kind'] == 'chat')
-                state, evidence, watches = 'waiting', [], []
-                if not memory:
-                    receipt = await tool_call(thread_id, value['id'], 'send_chat_message', {
-                        'chatId': watched, 'text': 'slow command checkout implementation'}, 'command-send-' + value['id'], 'aixand_conversations')
-                    watches = [{'kind': 'receipt', 'targetId': receipt['messageId']}]
-                    memory, progress = 'implementation requested', 'Waiting for checkout implementation.'
-                elif memory == 'implementation requested':
-                    projects = await tool_call(thread_id, value['id'], 'list_projects', {}, 'command-projects-' + value['id'])
-                    await tool_call(thread_id, value['id'], 'start_project_chat', {
-                        'projectId': projects['projects'][0]['id'], 'title': 'Command checkout audit',
-                        'instruction': 'slow audit command checkout requirements'}, 'command-audit-' + value['id'])
-                    memory, progress = 'audit dispatched', 'Waiting for an independent checkout audit.'
-                else:
-                    report = next((row for row in context.get('observations', []) if row['kind'] == 'delegation'), None)
-                    if report:
-                        await tool_call(thread_id, value['id'], 'read_monitor_evidence', {
-                            'monitorId': monitor_id, 'evidenceId': report['evidenceId']}, 'command-report-' + value['id'])
-                        state, evidence = 'completed', [report['evidenceId'], '#/chat/' + watched]
-                        memory, progress = 'checkout verified', 'Checkout requirements verified.'
-                    else:
-                        memory, progress = 'audit dispatched', 'Waiting for the independent checkout audit.'
-                await tool_call(thread_id, value['id'], 'checkpoint_monitor', {
-                    'monitorId': monitor_id, 'state': state, 'progress': progress,
-                    'memory': memory, 'watches': watches, 'evidence': evidence}, 'command-checkpoint-' + value['id'])
-                prompt = 'Command evaluation checkpoint saved'
+            if prompt.startswith(('supervise checkout ', 'supervise architecture ')):
+                scenario = prompt.split()[1]
+                watched = re.search(r'#/chat/([a-f0-9-]{36})', prompt).group(1)
+                title = 'Undercurrent architecture review' if scenario == 'architecture' else 'Finish checkout'
+                await captured_call(threads[thread_id], 'agent_manager_suite_tools', 'create_monitor', {
+                    'title': title, 'instruction': 'Fixture supervision: ' + json.dumps({'scenario': scenario, 'chatId': watched}),
+                    'permissionMode': 'read-only', 'followUpChatIds': [watched], 'delegationActions': ['assign'],
+                })
+                prompt = 'I will supervise the work and verify its result independently.'
+            if context and context.get('instruction', '').startswith('Fixture supervision: '):
+                await continue_supervision(threads[thread_id], context)
+                prompt = 'Supervision checkpoint saved'
             if '"kind": "delegation.result"' in prompt:
                 prompt = "Reviewed the returned audit report"
             if any(tool.get("name") == "aixand_vox" for tool in threads[thread_id].get("dynamicTools", [])):
@@ -319,7 +303,7 @@ async def serve(path):
                 await broadcast("serverRequest/resolved", {"threadId": thread_id, "requestId": identifier})
                 prompt = answer["answers"]["choice"]["answers"][0]
             if "slow" in prompt:
-                await asyncio.sleep(8 if 'mcp_servers.agent_manager_task_result' in threads[thread_id].get('config', {}) else 3)
+                await asyncio.sleep(evidence.get('slowTurnSeconds', 8 if 'mcp_servers.agent_manager_task_result' in threads[thread_id].get('config', {}) else 3))
             prompt = {
                 'slow architecture audit fixture': 'Architecture audit: transport and policy have separate owners.',
                 'slow architecture verifier fixture': 'Confirmed: the architecture claims match the independent review.',
@@ -341,8 +325,13 @@ async def serve(path):
                 await asyncio.sleep(.75 if interruption_probe else 1 if prompt == "streaming probe" else .1)
             await broadcast("item/completed", {"threadId": thread_id, "turnId": value["id"], "item": item})
             if 'mcp_servers.agent_manager_task_result' in threads[thread_id].get('config', {}) and not threads[thread_id].get('reported'):
+                report = 'Offline authentication audit completed'
+                if 'slow architecture verifier fixture' in display:
+                    report = 'Confirmed: the architecture claims match the independent review.'
+                elif 'slow checkout audit fixture' in display:
+                    report = 'Checkout audit: the checkout requirements were independently verified.'
                 await captured_call(threads[thread_id], 'agent_manager_task_result', 'submit_task_result', {
-                    'operation_id': 'offline-audit-report', 'outcome': 'completed', 'report': 'Offline authentication audit completed'})
+                    'operation_id': 'offline-audit-report', 'outcome': 'completed', 'report': report})
                 threads[thread_id]['reported'] = True
             value["status"] = "completed"
         except Exception:

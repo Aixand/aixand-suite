@@ -1,6 +1,6 @@
 // Exercise browser → Nest → Python → SDK against the offline Codex protocol.
 import { spawn, spawnSync, execFileSync } from 'node:child_process'
-import { mkdtemp, readFile, writeFile, readdir, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, writeFile, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { resolve, dirname, delimiter } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -13,6 +13,7 @@ const server = resolve(web, '../server')
 const python = process.env.AGENTS_TEST_PYTHON ?? resolve(web, '../../workflow/ir/.venv/bin/python')
 const binaries = process.env.UNDERCURRENT_BIN_DIR ?? resolve(web, '../../../undercurrent/target/debug')
 const work = await mkdtemp(resolve(tmpdir(), 'aixand-chat-followups-'))
+const evidence = resolve(work, 'provider-evidence')
 const env = {
   ...process.env, PATH: [dirname(python), binaries, process.env.PATH].join(delimiter),
   PYTHONPATH: [resolve(web, '../../../manager-suites/agent-manager'), resolve(web, '../../../undercurrent/python/src')].join(delimiter),
@@ -50,12 +51,10 @@ async function ready(url) {
   await expect.poll(async () => { try { return (await fetch(url)).ok } catch { return false } }, { timeout: 20000 }).toBe(true)
 }
 async function turns() {
-  const rows = []
-  for (const profile of await readdir(resolve(work, 'manager/codex/agents'))) {
-    try { rows.push(...Object.values(JSON.parse(await readFile(resolve(work, 'manager/codex/agents', profile, 'fixture-threads.json'), 'utf8'))).flatMap((thread) => thread.turns)) }
-    catch (error) { if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error }
-  }
-  return rows
+  const files = await readdir(evidence)
+  const threads = await Promise.all(files.filter(file => file.endsWith('.json')).map(async file =>
+    JSON.parse(await readFile(resolve(evidence, file), 'utf8'))))
+  return threads.flatMap(thread => thread.turns ?? [])
 }
 function hasPrompt(turn, text) { return turn.items.some((item) => item.type === 'userMessage' && item.content[0].text === text) }
 
@@ -64,6 +63,8 @@ try {
   env.AGENT_MANAGER_HOME = fixture.home; env.AGENT_MANAGER_CONFIG = fixture.config
   const provider = await readFile(resolve(server, 'agent-bridge/tests/app_server_provider.py'), 'utf8')
   await writeFile(resolve(work, 'offline-provider'), provider.replace('#!/usr/bin/env python3', `#!${python}`), { mode: 0o700 })
+  await mkdir(evidence)
+  await writeFile(resolve(work, 'offline-provider-evidence.json'), JSON.stringify({ directory: evidence, slowTurnSeconds: 8 }))
   const apiPort = await port(), webPort = await port()
   const origin = `http://127.0.0.1:${webPort}`
   start(resolve(binaries, 'uc-daemon'), [], work)
@@ -88,16 +89,25 @@ try {
   async function send(text, label = 'Send message') {
     await input().fill(text)
     await page.getByRole('button', { name: label, exact: true }).click()
+    if (label === 'Add to current turn' || label === 'Send after this turn')
+      await page.getByRole('dialog', { name: 'Send message', exact: true }).getByRole('button', { name: label, exact: true }).click()
     await expect(input()).toHaveValue('')
   }
   async function enqueue(text) {
+    await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeEnabled()
+    await page.getByRole('button', { name: / Model$/ }).click()
     await page.getByRole('button', { name: 'Chat settings', exact: true }).click()
-    await page.getByRole('combobox', { name: 'Message timing' }).selectOption('queue')
+    const settings = page.getByRole('dialog', { name: 'Chat settings', exact: true })
+    await settings.getByRole('button', { name: / Message timing$/ }).click()
+    await page.getByRole('option', { name: /^Send after this turn/ }).click()
+    if (await settings.isVisible()) await settings.getByRole('button', { name: 'Close dialog', exact: true }).click()
     await send(text, 'Send after this turn')
   }
   await send('slow original investigation', 'Start agent')
   await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeVisible()
   await send('use the mobile error log', 'Add to current turn')
+  await expect.poll(async () => (await turns())[0]?.steering).toEqual(['use the mobile error log'])
+  console.log('Browser steering reached the original provider turn.')
   await enqueue('slow first queued task')
   await enqueue('second queued task')
   const queued = queue().locator('li').filter({ hasText: 'second queued task' })
@@ -122,7 +132,7 @@ try {
   await enqueue('task held after stop')
   await page.getByRole('button', { name: 'Stop', exact: true }).click()
   await expect(queue()).toContainText('Queue paused')
-  await expect(conversation()).toContainText('Stopped. You can send another message.')
+  await expect.poll(async () => (await turns()).find(turn => hasPrompt(turn, 'slow task to stop'))?.status).toBe('interrupted')
   await page.reload()
   await expect(queue()).toContainText('Queue paused')
   expect((await turns()).filter((turn) => hasPrompt(turn, 'task held after stop'))).toHaveLength(0)
@@ -132,6 +142,7 @@ try {
   console.log('Stop pauses the durable queue until explicitly resumed.')
 
   await send('slow restart task')
+  await page.getByRole('button', { name: 'Resume pending messages', exact: true }).click()
   await enqueue('follow-up after restart without a browser')
   await page.close()
   await stop(backend)

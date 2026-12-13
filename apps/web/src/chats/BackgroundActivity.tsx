@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Button, Icon } from 'bbb-design'
 import { randomUUID } from '../uuid'
-import { AgentRequest } from './Conversation'
+import { AgentRequest } from './AgentRequest'
 import type { BackgroundActivity as Activity, ChatItem, ChatLaunch, ChatSnapshot } from './model'
 
 type Props = {

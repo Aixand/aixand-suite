@@ -29,9 +29,17 @@ flowchart LR
 | Removed IDs | Retired permanently; reintroduction requires a new identity |
 | Finalization | Delivery claim or revision seal moves to finalizing; later edits fail `run_finalizing` |
 
-An amendment validates workflow size, effective engine pin and preflight before the store rechecks races. Format/version, context, identity and declared run inputs stay fixed. Graph chat policies may change only where locked-group checks permit; authoring metadata is stored separately. Waiting/ready continuation mappings protect named parent exports from disappearing.
+An amendment validates workflow size, effective engine pin and preflight before the store rechecks races. Format/version, context, identity and declared run inputs stay fixed. Graph chat and retry policies may change only where locked-group checks permit. Authoring metadata is stored separately. Waiting/ready continuation mappings protect named parent exports from disappearing.
 
 A `plan` snapshot includes revision, workflow, authoring, phase, held, engine digest, locked groups, operations and `status_sequence`. The last field is the maximum event sequence for that job, useful for correlating a snapshot with observations. `inspect` still returns the original submission; use `plan` for effective work.
+
+### Binding retry policy v1
+
+Set `retryPolicies` on a resumable graph v2 and name exact `aixand.project.chat@1.0.0` invocation IDs. Each policy has `version: 1`, `maxAttempts` from 2 to 8 including the first attempt, and `delayMs` from 1 to 60,000. For example, `"retryPolicies":{"review":{"version":1,"maxAttempts":3,"delayMs":1000}}`. Runner advertises `workflow_binding_retry: [1]`.
+
+Runner advances the retry ordinal only on `retryable_effect_rejected` from the configured effect owner. This reply confirms rejection before the owner admitted the operation. The Suite graph host uses it for SQLite busy or locked errors during launch preparation before persisting chat intent. An accepted chat report failure, permission failure, and other owner rejections use their existing outcome rules. Transport failure leaves the current attempt uncertain. Explicit resume sends its sealed request again using the same job and step effect identity so the owner can recover an earlier acceptance.
+
+Runner journals the deterministic attempt ID and next eligible time before retrying. A restart respects the saved time and tries the same ordinal. At the limit, Runner records `retry_exhausted` and follows the regular graph failure path. Cancellation interrupts the delay and closes the retained effect identity through the existing cleanup. Existing graphs without a policy follow their current transport reconciliation behavior.
 
 ## Legacy adoption
 

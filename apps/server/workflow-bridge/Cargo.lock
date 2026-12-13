@@ -49,6 +49,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "aixand-ir-authoring"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "aixand-ir",
+ "aixand-ir-frontend",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "aixand-ir-frontend"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "aixand-ir",
+ "pyo3",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "aixand-ir-runner"
 version = "0.1.0-alpha.1"
 dependencies = [
@@ -78,6 +99,7 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "aixand-ir",
  "aixand-ir-aixand",
+ "aixand-ir-authoring",
  "aixand-ir-runner",
  "aixand-ir-verifier",
  "serde",

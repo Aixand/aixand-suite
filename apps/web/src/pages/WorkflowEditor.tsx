@@ -192,7 +192,7 @@ export function WorkflowEditor({ onPlans }: { onPlans: () => void }) {
         description="Build workflows with operations and conditional branches."
         actions={
           <Button variant="secondary" onPress={onPlans}>
-            Demo plans
+            Back to workflows
           </Button>
         }
       />

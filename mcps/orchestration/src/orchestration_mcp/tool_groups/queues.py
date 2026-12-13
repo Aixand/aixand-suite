@@ -16,6 +16,13 @@ for name, description, extra, required, mutation in [
         True,
     ),
     (
+        "queue_conversation_followup",
+        "Queue a follow-up for a conversation's next available turn.",
+        {"text": TEXT},
+        ("text",),
+        True,
+    ),
+    (
         "inspect_conversation_queue",
         "Inspect a live queue or its last-recorded snapshot when recorded=true.",
         {"recorded": BOOL},

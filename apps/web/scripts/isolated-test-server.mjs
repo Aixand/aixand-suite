@@ -5,6 +5,10 @@ import { execFileSync } from 'node:child_process'
 import { accessSync, mkdirSync, symlinkSync, writeFileSync, copyFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
+export function testSessionToken() {
+  return createHash('sha256').update('isolated aixand browser session fixture').digest('base64url')
+}
+
 export function buildTestServer(server, work) {
   const output = resolve(work, 'server-dist')
   mkdirSync(output, { recursive: true })
@@ -33,7 +37,7 @@ export function buildTestServer(server, work) {
   for (const name of ['common-passwords.txt', 'SecLists-LICENSE.txt'])
     copyFileSync(resolve(server, 'src/auth', name), resolve(output, 'auth', name))
   const database = resolve(work, 'auth.db')
-  const token = createHash('sha256').update('isolated aixand browser session fixture').digest('base64url')
+  const token = testSessionToken()
   execFileSync(process.execPath, ['--input-type=module', '-e', `
     const [storeUrl, passwordUrl, file, token, pending] = process.argv.slice(1);
     const { initializeAuthDatabase, AuthStore, tokenHash } = await import(storeUrl);
@@ -63,7 +67,7 @@ export function testAuthEnvironment() {
 export async function authenticateTestPage(page, url) {
   await page.context().addCookies([{
     name: 'aixand-dev-session',
-    value: createHash('sha256').update('isolated aixand browser session fixture').digest('base64url'),
+    value: testSessionToken(),
     url: new URL(url).origin, httpOnly: true, sameSite: 'Strict',
   }])
 }

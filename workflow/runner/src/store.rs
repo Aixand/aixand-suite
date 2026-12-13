@@ -20,7 +20,7 @@ impl Store {
             "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;",
         )?;
         let version: i64 = c.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if version > 4 {
+        if version > 8 {
             return Err(Error::new(
                 "storage_version",
                 "Database was created by a newer Runner",
@@ -65,7 +65,19 @@ impl Store {
                 registration_key TEXT NOT NULL, request_digest TEXT NOT NULL, target TEXT NOT NULL, input_map TEXT NOT NULL,
                 engine_digest TEXT NOT NULL, state TEXT NOT NULL, child_id TEXT REFERENCES jobs(id), error TEXT, created_at INTEGER NOT NULL,
                 UNIQUE(parent_id, registration_key));
-            PRAGMA user_version=4;")?;
+            CREATE TABLE IF NOT EXISTS composition_jobs (job_id TEXT PRIMARY KEY REFERENCES jobs(id),
+                body TEXT NOT NULL, next_call INTEGER NOT NULL, aliases TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS composition_calls (job_id TEXT NOT NULL REFERENCES composition_jobs(job_id),
+                call_id TEXT NOT NULL, submission_key TEXT NOT NULL UNIQUE,
+                child_id TEXT UNIQUE REFERENCES jobs(id), PRIMARY KEY(job_id, call_id));
+            CREATE TABLE IF NOT EXISTS composition_iteration_faults (job_id TEXT NOT NULL REFERENCES composition_jobs(job_id),
+                call_id TEXT NOT NULL, fault TEXT NOT NULL, PRIMARY KEY(job_id, call_id));
+            CREATE TABLE IF NOT EXISTS human_waits (seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE,
+                job_id TEXT NOT NULL REFERENCES composition_jobs(job_id), call_id TEXT NOT NULL,
+                status TEXT NOT NULL, payload TEXT NOT NULL, UNIQUE(job_id, call_id));
+            CREATE TABLE IF NOT EXISTS job_control_receipts (
+                operation_id TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES jobs(id), receipt TEXT NOT NULL);
+            PRAGMA user_version=8;")?;
         tx.commit()?;
         Ok(Self {
             connection: Mutex::new(c),
@@ -99,49 +111,29 @@ impl Store {
         if let Some(job) = existing(&tx, &submission.key, &request_digest)? {
             return Ok((job, true));
         }
-        if tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM cancelled_submissions WHERE submission_key=?)",
-            [&submission.key],
-            |row| row.get::<_, bool>(0),
-        )? {
-            return Err(Error::new(
-                "cancelled",
-                "This submission key was cancelled; use a new key for new work",
-            ));
-        }
-        let time = now();
-        let mut job = Job {
-            sequence: 0,
-            id: format!("JOB-{}", Uuid::new_v4()),
-            state: JobState::Queued,
-            submission,
-            request_digest,
-            engine_digest: engine_digest.into(),
-            attempt_id: None,
-            created_at: time,
-            updated_at: time,
-            cancel_requested: false,
-            result: None,
-            error: None,
-        };
-        tx.execute("INSERT INTO jobs (id,submission_key,request_digest,state,created_at,updated_at,cancel_requested,payload)
-            VALUES (?1,?2,?3,'queued',?4,?4,0,'{}')",
-            params![job.id, job.submission.key, job.request_digest, time])?;
-        job.sequence = tx.last_insert_rowid();
-        save(&tx, &job)?;
-        crate::plans::initialize(&tx, &job)?;
-        event(
-            &tx,
-            &job.id,
-            "queued",
-            &json!({"request_digest": job.request_digest, "engine_digest": engine_digest}),
-        )?;
+        let job = insert_job(&tx, submission, &request_digest, engine_digest)?;
         tx.commit()?;
         Ok((job, false))
     }
 
     pub fn get(&self, id: &str) -> Result<Job> {
         get(&*self.connection()?, id)
+    }
+
+    pub fn result(&self, id: &str) -> Result<Value> {
+        let mut c = self.connection()?;
+        let tx = c.transaction()?;
+        let job = get(&tx, id)?;
+        let sequence: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(seq),0) FROM events WHERE job_id=?",
+            [id],
+            |row| row.get(0),
+        )?;
+        tx.commit()?;
+        Ok(
+            json!({"id":id,"state":job.state,"result":job.result,"error":job.error,
+            "status_sequence":sequence,"attempt_id":job.attempt_id}),
+        )
     }
 
     pub fn list(&self, after: i64, limit: usize) -> Result<Vec<JobSummary>> {
@@ -210,37 +202,7 @@ impl Store {
         if job.state != JobState::Running {
             return Err(Error::new("state", "Only a running attempt can finish"));
         }
-        job.state = state;
-        job.result = result;
-        job.error = error;
-        job.updated_at = now();
-        save(&tx, &job)?;
-        event(
-            &tx,
-            id,
-            "finished",
-            &json!({"state":state,"attempt_id":job.attempt_id,"error":job.error}),
-        )?;
-        if state.settled() && state != JobState::Uncertain {
-            tx.execute(
-                "UPDATE execution_plans SET phase='closed' WHERE job_id=?",
-                [id],
-            )?;
-        }
-        if state == JobState::Completed {
-            tx.execute(
-                "UPDATE continuations SET state='ready' WHERE parent_id=? AND state='waiting'",
-                [id],
-            )?;
-        } else if matches!(
-            state,
-            JobState::Failed | JobState::Cancelled | JobState::Blocked
-        ) {
-            tx.execute(
-                "UPDATE continuations SET state='skipped' WHERE parent_id=? AND state='waiting'",
-                [id],
-            )?;
-        }
+        settle(&tx, &mut job, state, result, error)?;
         tx.commit()?;
         Ok(job)
     }
@@ -293,7 +255,7 @@ impl Store {
         let mut c = self.connection()?;
         let tx = c.transaction()?;
         let ids = tx
-            .prepare("SELECT id FROM jobs WHERE state='running'")?
+            .prepare("SELECT id FROM jobs WHERE state='running' AND id NOT IN (SELECT job_id FROM composition_jobs)")?
             .query_map([], |r| r.get::<_, String>(0))?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         for id in &ids {
@@ -327,44 +289,79 @@ impl Store {
     }
 
     pub fn checkpoint(&self, id: &str) -> Result<Value> {
-        let source: Option<String> = self
-            .connection()?
-            .query_row("SELECT data FROM checkpoints WHERE job_id=?", [id], |row| {
-                row.get(0)
-            })
-            .optional()?;
-        Ok(source
-            .map(|value| serde_json::from_str(&value))
-            .transpose()?
-            .unwrap_or(json!({})))
+        let c = self.connection()?;
+        read_checkpoint(&c, id)
     }
 
     pub fn save_checkpoint(&self, id: &str, value: &Value) -> Result<()> {
-        let source = serde_json::to_string(value)?;
-        if source.len() > MAX_RESPONSE_BYTES / 2 {
-            return Err(Error::new("checkpoint_limit", "Checkpoint exceeds 8 MiB"));
-        }
-        self.connection()?.execute("INSERT INTO checkpoints VALUES (?,?) ON CONFLICT(job_id) DO UPDATE SET data=excluded.data", params![id, source])?;
-        Ok(())
+        let c = self.connection()?;
+        write_checkpoint(&c, id, value)
     }
 
     pub fn resume(&self, id: &str) -> Result<Job> {
         let mut c = self.connection()?;
         let tx = c.transaction()?;
-        let mut job = get(&tx, id)?;
-        if job.state != JobState::Uncertain {
-            return Err(Error::new(
-                "state",
-                "Only an uncertain native workflow can be reconciled",
-            ));
-        }
-        job.state = JobState::Queued;
-        job.error = None;
-        job.updated_at = now();
-        save(&tx, &job)?;
-        event(&tx, id, "reconcile_requested", &json!({}))?;
+        let job = resume_job(&tx, get(&tx, id)?)?;
         tx.commit()?;
         Ok(job)
+    }
+
+    pub fn control_receipt(&self, control: &JobControl) -> Result<Option<JobControlReceipt>> {
+        crate::plans::validate_key(&control.operation_id)?;
+        control_receipt(&*self.connection()?, control)
+    }
+
+    pub fn control_job(
+        &self,
+        control: JobControl,
+        resumable: impl Fn(&Submission) -> bool,
+    ) -> Result<JobControlReceipt> {
+        crate::plans::validate_key(&control.operation_id)?;
+        let mut c = self.connection()?;
+        let tx = c.transaction()?;
+        if let Some(receipt) = control_receipt(&tx, &control)? {
+            return Ok(receipt);
+        }
+        let job = get(&tx, &control.job_id)?;
+        if job.submission.key != control.submission_key {
+            return Err(Error::new(
+                "conflict",
+                "This control names a different submission",
+            ));
+        }
+        let outcome = apply_control(&tx, &control, &job, resumable);
+        let (observed, error) = match outcome {
+            Ok(job) => (job, None),
+            Err(error) if matches!(error.code.as_str(), "state" | "stale_attempt") => {
+                (job, Some(serde_json::to_value(error)?))
+            }
+            Err(error) => return Err(error),
+        };
+        event(
+            &tx,
+            &control.job_id,
+            "control_recorded",
+            &json!({"operation_id":control.operation_id,"action":control.action,"error":error}),
+        )?;
+        let receipt = JobControlReceipt {
+            control,
+            state: observed.state,
+            held: crate::plans::snapshot(&tx, &observed)?.held,
+            attempt_id: observed.attempt_id,
+            cancel_requested: observed.cancel_requested,
+            status_sequence: tx.last_insert_rowid(),
+            error,
+        };
+        tx.execute(
+            "INSERT INTO job_control_receipts VALUES (?,?,?)",
+            params![
+                receipt.control.operation_id,
+                receipt.control.job_id,
+                serde_json::to_string(&receipt)?
+            ],
+        )?;
+        tx.commit()?;
+        Ok(receipt)
     }
 
     pub fn record_attempt_event(
@@ -454,6 +451,199 @@ impl Store {
     }
 }
 
+pub(crate) fn read_checkpoint(c: &Connection, id: &str) -> Result<Value> {
+    let source: Option<String> = c
+        .query_row("SELECT data FROM checkpoints WHERE job_id=?", [id], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    Ok(source
+        .map(|source| serde_json::from_str(&source))
+        .transpose()?
+        .unwrap_or(json!({})))
+}
+
+pub(crate) fn insert_job(
+    c: &Connection,
+    submission: Submission,
+    request_digest: &str,
+    engine_digest: &str,
+) -> Result<Job> {
+    if c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM cancelled_submissions WHERE submission_key=?)",
+        [&submission.key],
+        |row| row.get::<_, bool>(0),
+    )? {
+        return Err(Error::new(
+            "cancelled",
+            "This submission key was cancelled; use a new key for new work",
+        ));
+    }
+    let time = now();
+    let mut job = Job {
+        sequence: 0,
+        id: format!("JOB-{}", Uuid::new_v4()),
+        state: JobState::Queued,
+        submission,
+        request_digest: request_digest.into(),
+        engine_digest: engine_digest.into(),
+        attempt_id: None,
+        created_at: time,
+        updated_at: time,
+        cancel_requested: false,
+        result: None,
+        error: None,
+    };
+    c.execute("INSERT INTO jobs (id,submission_key,request_digest,state,created_at,updated_at,cancel_requested,payload)
+        VALUES (?1,?2,?3,'queued',?4,?4,0,'{}')", params![job.id, job.submission.key, request_digest, time])?;
+    job.sequence = c.last_insert_rowid();
+    save(c, &job)?;
+    crate::plans::initialize(c, &job)?;
+    event(
+        c,
+        &job.id,
+        "queued",
+        &json!({"request_digest":request_digest,"engine_digest":engine_digest}),
+    )?;
+    Ok(job)
+}
+
+pub(crate) fn settle(
+    c: &Connection,
+    job: &mut Job,
+    state: JobState,
+    result: Option<Value>,
+    error: Option<Value>,
+) -> Result<()> {
+    job.state = state;
+    job.result = result;
+    job.error = error;
+    job.updated_at = now();
+    save(c, job)?;
+    let id = &job.id;
+    event(
+        c,
+        id,
+        "finished",
+        &json!({"state":state,"attempt_id":job.attempt_id,"error":job.error}),
+    )?;
+    if state.settled() && state != JobState::Uncertain {
+        c.execute(
+            "UPDATE execution_plans SET phase='closed' WHERE job_id=?",
+            [id],
+        )?;
+    }
+    if state == JobState::Completed {
+        c.execute(
+            "UPDATE continuations SET state='ready' WHERE parent_id=? AND state='waiting'",
+            [id],
+        )?;
+    } else if matches!(
+        state,
+        JobState::Failed | JobState::Cancelled | JobState::Blocked
+    ) {
+        c.execute(
+            "UPDATE continuations SET state='skipped' WHERE parent_id=? AND state='waiting'",
+            [id],
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn write_checkpoint(c: &Connection, id: &str, value: &Value) -> Result<()> {
+    let bytes = serde_json::to_string(value)?;
+    if bytes.len() > MAX_RESPONSE_BYTES / 2 {
+        return Err(Error::new("checkpoint_limit", "Checkpoint exceeds 8 MiB"));
+    }
+    c.execute(
+        "INSERT INTO checkpoints VALUES (?,?) ON CONFLICT(job_id) DO UPDATE SET data=excluded.data",
+        params![id, bytes],
+    )?;
+    Ok(())
+}
+
+fn control_receipt(c: &Connection, control: &JobControl) -> Result<Option<JobControlReceipt>> {
+    let saved: Option<String> = c
+        .query_row(
+            "SELECT receipt FROM job_control_receipts WHERE operation_id=?",
+            [&control.operation_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let receipt: Option<JobControlReceipt> =
+        saved.map(|row| serde_json::from_str(&row)).transpose()?;
+    if let Some(receipt) = &receipt {
+        if receipt.control != *control {
+            return Err(Error::new(
+                "conflict",
+                "The control key already names a different request",
+            ));
+        }
+    }
+    Ok(receipt)
+}
+
+fn apply_control(
+    c: &Connection,
+    control: &JobControl,
+    job: &Job,
+    resumable: impl Fn(&Submission) -> bool,
+) -> Result<Job> {
+    let id = &job.id;
+    let action = control.action;
+    if (control.expected_attempt_id.is_some() || action == JobControlAction::Resume)
+        && control.expected_attempt_id != job.attempt_id
+    {
+        return Err(Error::new("stale_attempt", "The workflow attempt changed"));
+    }
+    match action {
+        JobControlAction::Hold | JobControlAction::Release => {
+            crate::plans::change_hold(c, job, action == JobControlAction::Hold)?;
+            Ok(job.clone())
+        }
+        JobControlAction::Cancel | JobControlAction::Resume => {
+            let mut effective = job.submission.clone();
+            effective.workflow = crate::plans::snapshot(c, job)?.workflow;
+            if action == JobControlAction::Cancel {
+                let cancelled = cancel(c, id, resumable(&effective))?;
+                if !cancelled.cancel_requested {
+                    return Err(Error::new(
+                        "state",
+                        "This workflow cannot be cancelled in its current state",
+                    ));
+                }
+                return Ok(cancelled);
+            }
+            if !crate::composition::parked(c, id)? && !resumable(&effective) {
+                return Err(Error::new(
+                    "state",
+                    "This workflow does not support reconciliation",
+                ));
+            }
+            resume_job(c, job.clone())
+        }
+    }
+}
+
+fn resume_job(c: &Connection, mut job: Job) -> Result<Job> {
+    if job.state != JobState::Uncertain {
+        return Err(Error::new(
+            "state",
+            "Only an uncertain native workflow can be reconciled",
+        ));
+    }
+    job.state = if crate::composition::parked(c, &job.id)? {
+        JobState::Running
+    } else {
+        JobState::Queued
+    };
+    job.error = None;
+    job.updated_at = now();
+    save(c, &job)?;
+    event(c, &job.id, "reconcile_requested", &json!({}))?;
+    Ok(job)
+}
+
 fn cancel(c: &Connection, id: &str, resumable: bool) -> Result<Job> {
     let mut job = get(c, id)?;
     if (matches!(job.state, JobState::Queued | JobState::Running)
@@ -463,7 +653,11 @@ fn cancel(c: &Connection, id: &str, resumable: bool) -> Result<Job> {
         job.cancel_requested = true;
         job.updated_at = now();
         if job.state == JobState::Uncertain {
-            job.state = JobState::Queued;
+            job.state = if crate::composition::parked(c, id)? {
+                JobState::Running
+            } else {
+                JobState::Queued
+            };
         } else if job.state == JobState::Queued && !(resumable && job.attempt_id.is_some()) {
             job.state = JobState::Cancelled;
         }
@@ -479,11 +673,12 @@ fn cancel(c: &Connection, id: &str, resumable: bool) -> Result<Job> {
             )?;
         }
         event(c, id, "cancel_requested", &json!({"state":job.state}))?;
+        crate::human::cancel_pending(c, id, job.updated_at)?;
     }
     Ok(job)
 }
 
-fn page(after: i64, limit: usize) -> Result<()> {
+pub(crate) fn page(after: i64, limit: usize) -> Result<()> {
     if after < 0 || !(1..=500).contains(&limit) {
         return Err(Error::new(
             "request",

@@ -21,7 +21,7 @@ function chat(id: string, title: string): ChatSnapshot {
     items: [{ id: 'user-' + id, type: 'userMessage', text: 'Supervise checkout until its requirements are verified.' },
       { id: 'answer-' + id, type: 'agentMessage', text: 'I will supervise the implementation and arrange an independent audit.' }], requests: [] }
 }
-async function fixture(page: Page, route = `/#/chat/${chatId}`, legacyActor = false) {
+async function fixture(page: Page, route = `/#/chat/${chatId}`, legacyActor = false, pagedActivity = false) {
   let current = { ...monitor(), ...(legacyActor ? { sourceChatId: null, conversationChatId: actorId } : {}) }
   const source = { ...chat(chatId, 'Finish checkout'), project: 'Checkout' }
   const actor = { ...chat(actorId, 'Background evaluation'), automationId: id, automationSupervisor: true }
@@ -31,7 +31,9 @@ async function fixture(page: Page, route = `/#/chat/${chatId}`, legacyActor = fa
   const requests: { op: string; args: Record<string, unknown> }[] = []
   let socket!: WebSocketRoute
   const detail = (): MonitorDetail => ({ monitor: current, watches: [{ id: 'watch', kind: 'chat', targetId: watchedId }],
-    activity: [{ sequence: 1, kind: 'created', text: 'Supervision accepted.', createdAt: 1 }] })
+    activity: pagedActivity ? [{ sequence: 54, kind: 'evaluation_finished', text: 'Latest checkpoint.', createdAt: 54 }]
+      : [{ sequence: 1, kind: 'created', text: 'Supervision accepted.', createdAt: 1 }],
+    ...(pagedActivity ? { nextActivityBefore: 54 } : {}) })
   await page.routeWebSocket('**/api/carrier/ws', connection => { connection.send(JSON.stringify({ type: 'ready' })); connection.onMessage(() => {}) })
   await page.routeWebSocket('**/api/agents/ws', connection => {
     socket = connection
@@ -47,8 +49,14 @@ async function fixture(page: Page, route = `/#/chat/${chatId}`, legacyActor = fa
         selected.items = [...selected.items, { id: 'followup', type: 'userMessage', text: request.args.text }]
         selected.revision++
       }
-      const result = request.op === 'command-list' ? { monitors: [current] } : request.op.startsWith('command-') ? detail()
-        : request.op === 'catalog' ? { profiles: [{ id: 'codex/work', provider: 'codex', profile: 'work', auth: null, active_runs: 0 }], auths: [], cwd: '/workspace' }
+      const result = request.op === 'command-list' ? { monitors: [current] }
+        : request.op === 'command-activity' ? {
+          entries: [{ sequence: 8, kind: 'action_recorded', text: 'Earlier audit.', createdAt: 8, actionId: 'earlier-action' }], nextBefore: null,
+        }
+        : request.op === 'command-action' ? { text: 'Retained audit receipt.', nextOffset: null }
+        : request.op.startsWith('command-') ? detail()
+        : request.op === 'catalog' ? { profiles: [{ id: 'codex/work', provider: 'codex', profile: 'work', auth: null, active_runs: 0 }],
+          auths: [], cwd: '/workspace', capabilities: [{ provider: 'codex', installed: true }] }
           : request.op === 'chat-list' ? chats : ['chat-open', 'chat-send', 'chat-steer', 'chat-queue'].includes(request.op) ? selected
             : request.op === 'mcp-catalog' ? { servers: [] } : ['models', 'project-list', 'agent-operations', 'sessions', 'chat-launches'].includes(request.op) ? [] : {}
       connection.send(JSON.stringify({ type: 'result', id: request.id, result }))
@@ -160,6 +168,21 @@ test('legacy links resolve to Chat and its supervision panel', async ({ page }) 
   await expect(page.getByRole('button', { name: 'Show supervising chats', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await page.goto(`/#/command/${chatId}`)
   await expect(page).toHaveURL(new RegExp(`/chat/${chatId}$`))
+})
+
+test('older supervision activity can open its original action', async ({ page }) => {
+  const f = await fixture(page, `/#/chat/${chatId}/supervision/${id}`, false, true)
+  const activity = page.getByRole('region', { name: 'Supervision activity' })
+  await activity.getByRole('button', { name: 'Load older activity' }).click()
+  await expect(activity.getByRole('listitem')).toHaveCount(2)
+  await expect(activity.getByRole('listitem').first()).toContainText('Earlier audit.')
+  expect(f.requests.find(request => request.op === 'command-activity')?.args).toEqual({ monitorId: id, before: 54 })
+  await activity.getByRole('button', { name: 'Inspect action' }).click()
+  await expect(page.getByRole('region', { name: 'Saved evidence' })).toContainText('Retained audit receipt.')
+  expect(f.requests.find(request => request.op === 'command-action')?.args).toEqual({ monitorId: id, actionId: 'earlier-action', offset: 0 })
+  f.update('waiting', 'Progress refreshed.')
+  await expect(page.getByRole('region', { name: 'Supervision progress' })).toContainText('Progress refreshed.')
+  await expect(activity.getByRole('listitem')).toHaveCount(2)
 })
 
 test('execution-chat directions update the mandate instead of steering an autonomous turn', async ({ page }) => {

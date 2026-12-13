@@ -8,6 +8,20 @@ import { parseRequest } from './protocol.js';
 import { AgentsService } from '../agents/agents.service.js';
 import { agentsRequestSchema } from '../agents/protocol.js';
 import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
+
+const escalationStatus = z.strictObject({
+  operationId: z.string().regex(/^supervision:[a-f0-9]{64}$/),
+  target: z.strictObject({
+    dataset: z.string().min(1).max(200),
+    mailbox: z.literal('user'),
+    recipient: z.string().min(1).max(256),
+  }),
+});
+const escalationPublish = escalationStatus.extend({
+  monitorId: z.string().uuid(),
+  reason: z.string().trim().min(1).max(4000),
+});
 
 @WebSocketGateway({
   path: '/api/carrier/ws',
@@ -24,7 +38,15 @@ export class CarrierGateway
     @Inject(AgentsService) private readonly agents: AgentsService,
   ) {
     this.agents.setCommandSource(async (operation, args) => {
-      if (operation !== 'carrier-observations') throw new Error('Unsupported Command observation source.');
+      if (operation === 'carrier-observation-capability')
+        return this.carrier.request('supervision_observation_capability', z.strictObject({}).parse(args));
+      if (operation === 'carrier-escalation-target')
+        return this.carrier.request('supervision_target', z.strictObject({}).parse(args));
+      if (operation === 'carrier-escalation-status')
+        return this.carrier.request('supervision_status', escalationStatus.parse(args));
+      if (operation === 'carrier-escalation-publish')
+        return this.carrier.request('supervision_publish', escalationPublish.parse(args));
+      if (operation !== 'carrier-observations') throw new Error('Unsupported Command source.');
       const parsed = parseRequest({ id: randomUUID(), op: 'observations', args });
       return this.carrier.request(parsed.op, parsed.args);
     });

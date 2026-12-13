@@ -248,7 +248,8 @@ async def history_page(client, session, args):
     from .codex import bounded
     from .protocol import MAX_JSON
 
-    page = await client.history(session, cursor=args['cursor'], limit=args['limit'])
+    page = await client.history(session, cursor=args['cursor'], limit=args['limit'],
+                                **({'supervision_events': True} if args.get('supervisionEvents') else {}))
     entries, size, cursor = [], 0, args['cursor']
     for entry in page['entries']:
         entry = {key: entry[key] for key in ('kind', 'event_id', 'turn_id', 'payload', 'history_cursor') if key in entry}
@@ -261,7 +262,13 @@ async def history_page(client, session, args):
         entries.append(entry)
         cursor = entry['history_cursor']
         size += length
-    return dict(entries=entries, cursor=cursor, has_more=page['has_more'] or len(entries) < len(page['entries']))
+    has_more = page['has_more'] or len(entries) < len(page['entries'])
+    return {
+        **{key: page[key] for key in ('schema', 'history_id', 'head_cursor') if key in page},
+        'entries': entries,
+        'cursor': cursor if has_more else page['cursor'],
+        'has_more': has_more,
+    }
 
 
 def adopt(row, reference):
@@ -354,6 +361,8 @@ async def operation(body):
                     sandbox, approval = modes[args["permissionMode"]]
                     settings["access"] = dict(sandbox=sandbox, approvalPolicy=approval)
                     decision = await asyncio.to_thread(choose_profile, manager, policy)
+                    if "expectedEnvironmentId" in args and decision["environment_id"] != args["expectedEnvironmentId"]:
+                        raise ConversationError("conflict", "The paired profile no longer names the expected environment")
                     source = dict(
                         provider="codex",
                         root=str(manager.root.parent.resolve()),

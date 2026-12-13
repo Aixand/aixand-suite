@@ -13,6 +13,8 @@ CONVERSATIONS = [
             "project_id": S,
             "title": S,
             "settings": OBJECT,
+            "resources": OBJECT,
+            "concurrent": BOOL,
             "codex_server_mode": {"type": "string", "enum": ["separate", "shared"]},
             "task_id": S,
         },
@@ -22,6 +24,8 @@ CONVERSATIONS = [
 ]
 
 for name, description, extra, required, mutation in [
+    ("resume_conversation", "Restore the exact saved conversation through Conversation Manager.", {}, (), True),
+    ("fork_conversation", "Fork the exact saved conversation when supported by its backend.", {}, (), True),
     ("inspect_conversation_background", "Inspect provider-owned child agents and background processes without starting work.", {}, (), False),
     ("read_conversation_background_agent", "Read a verified descendant agent's saved conversation without resuming it.", {"agent_id": S}, ("agent_id",), False),
     ("read_conversation_background_process", "Read bounded available output for one process owned by this conversation.", {"process_id": S}, ("process_id",), False),
@@ -57,7 +61,7 @@ for name, description, extra, required, mutation in [
     (
         "read_conversation_history",
         "Read recorded manager history, including when the worker is stopped.",
-        {"cursor": CURSOR, "limit": {"type": "integer", "minimum": 1, "maximum": 500}, "include_transcript": BOOL},
+        {"cursor": CURSOR, "limit": {"type": "integer", "minimum": 1, "maximum": 500}, "include_transcript": BOOL, "supervision_events": BOOL},
         (),
         False,
     ),

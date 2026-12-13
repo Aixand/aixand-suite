@@ -1,15 +1,18 @@
 // Optional, per-user login startup. Never installs a root/SYSTEM service.
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, writeFile, unlink } from 'node:fs/promises'
+import { lstat, mkdir, readFile, rename, writeFile, unlink } from 'node:fs/promises'
 import { join, dirname } from 'node:path'
 import { nodePath } from './platform.mjs'
 
 const execute = promisify(execFile)
 const xml = value => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&apos;')
 const unitArgument = value => '"' + value.replaceAll('%', '%%').replaceAll('\\', '\\\\').replaceAll('"', '\\"') + '"'
+
+const linuxShutdown = 'KillMode=mixed\n'
+const reloadUserUnits = () => execute('systemctl', ['--user', 'daemon-reload'], { timeout: 20_000 })
 
 export function startupPlan(config, platform = process.platform) {
   const id = createHash('sha256').update(config.base).digest('hex').slice(0, 16)
@@ -19,7 +22,7 @@ export function startupPlan(config, platform = process.platform) {
   const owner = 'Aixand Server workspace: ' + config.base
   if (platform === 'linux') {
     const file = join(config.env.HOME, '.config/systemd/user', name + '.service')
-    const content = `[Unit]\nDescription=${owner.replaceAll('%', '%%')}\n\n[Service]\nType=simple\nExecStart=${[program, script, 'run'].map(unitArgument).join(' ')}\nRestart=on-failure\nTimeoutStopSec=90\n\n[Install]\nWantedBy=default.target\n`
+    const content = `[Unit]\nDescription=${owner.replaceAll('%', '%%')}\n\n[Service]\nType=simple\nExecStart=${[program, script, 'run'].map(unitArgument).join(' ')}\nRestart=on-failure\n${linuxShutdown}TimeoutStopSec=90\n\n[Install]\nWantedBy=default.target\n`
     return { name, file, content, owner, platform, program, script }
   }
   if (platform === 'darwin') {
@@ -35,6 +38,28 @@ export function startupPlan(config, platform = process.platform) {
     return { name, owner, platform, program, script, taskProgram, taskArguments }
   }
   throw new Error('User-login startup is unsupported on this platform.')
+}
+
+export async function refreshLinuxStartup(config) {
+  if (process.platform !== 'linux') return
+  const plan = startupPlan(config)
+  const unit = await lstat(plan.file).catch(error => {
+    if (error.code !== 'ENOENT') throw error
+  })
+  if (!unit?.isFile() || await readFile(plan.file, 'utf8') !== plan.content.replace(linuxShutdown, '')) return
+
+  const staged = plan.file + '.' + randomUUID()
+  try {
+    await writeFile(staged, plan.content, { mode: unit.mode & 0o777, flag: 'wx' })
+    await rename(staged, plan.file)
+  } finally {
+    await unlink(staged).catch(error => { if (error.code !== 'ENOENT') throw error })
+  }
+  try {
+    await reloadUserUnits()
+  } catch {
+    console.warn('The updated Server startup unit will load when the systemd user manager next reloads its configuration.')
+  }
 }
 
 export async function startup(config, action) {
@@ -61,23 +86,30 @@ $enabled=($plan.action -eq 'enable') -or ($plan.action -eq 'status' -and $null -
       ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
       { env: config.input, windowsHide: true, timeout: 30_000 })).stdout)
   }
-  if (existsSync(plan.file)) {
-    const current = await readFile(plan.file, 'utf8')
-    if (current !== plan.content) throw new Error('The existing startup file differs from this installation. Review it before replacing it.')
-  }
-  if (action === 'status') return { enabled: existsSync(plan.file), scope: 'user-login', name: plan.name }
+  const current = existsSync(plan.file) ? await readFile(plan.file, 'utf8') : undefined
+  const previousLinuxUnit = plan.platform === 'linux' && current === plan.content.replace(linuxShutdown, '')
+  if (current !== undefined && current !== plan.content && !previousLinuxUnit)
+    throw new Error('The existing startup file differs from this installation. Review it before replacing it.')
+  if (action === 'status') return { enabled: current !== undefined, scope: 'user-login', name: plan.name }
   if (action === 'enable') {
     await mkdir(dirname(plan.file), { recursive: true, mode: 0o700 }); await writeFile(plan.file, plan.content, { mode: 0o600 })
     if (plan.platform === 'linux') {
       try {
-        await execute('systemctl', ['--user', 'daemon-reload'], { timeout: 20_000 })
+        await reloadUserUnits()
         await execute('systemctl', ['--user', 'enable', plan.name + '.service'], { timeout: 20_000 })
-      } catch (error) { await unlink(plan.file); throw new Error('Could not enable user startup. A systemd user session is required. ' + error.message) }
+      } catch (error) {
+        if (current === undefined) await unlink(plan.file)
+        else {
+          await writeFile(plan.file, current, { mode: 0o600 })
+          await reloadUserUnits().catch(() => {})
+        }
+        throw new Error('Could not enable user startup. A systemd user session is required. ' + error.message)
+      }
     }
   } else {
     if (plan.platform === 'linux' && existsSync(plan.file)) await execute('systemctl', ['--user', 'disable', plan.name + '.service'], { timeout: 20_000 })
     if (existsSync(plan.file)) await unlink(plan.file)
-    if (plan.platform === 'linux') await execute('systemctl', ['--user', 'daemon-reload'], { timeout: 20_000 })
+    if (plan.platform === 'linux') await reloadUserUnits()
   }
   return { enabled: action === 'enable', scope: 'user-login', name: plan.name }
 }

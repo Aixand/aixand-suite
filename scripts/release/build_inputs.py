@@ -5,6 +5,8 @@ import importlib.util
 from pathlib import Path
 import platform
 import shutil
+import subprocess
+import sys
 
 from components import require
 
@@ -78,19 +80,19 @@ def prepare_runner(root, destination):
     """
     root, destination = Path(root), Path(destination)
     require(not destination.exists(), "Runner inputs require a fresh directory")
+    subprocess.run([sys.executable, "-B", root.resolve() / "scripts/verify-workflow-ir.py", "--runner"],
+                   cwd=root, check=True)
     spec = importlib.util.spec_from_file_location("suite_release_dependencies", root / "scripts/runtime/dependencies.py")
     dependencies = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(dependencies)
     uc = dependencies.source("undercurrent", destination / "cache")
-    ignore = shutil.ignore_patterns(".git", ".venv", "node_modules", "target", "build", "dist", "artifacts",
-                                   "__pycache__", "*.pyc", ".env", ".env.*", ".pytest_cache", ".ruff_cache")
     suite = destination / "source/aixand-suite"
     for name in ("workflow/runner", "workflow/ir"):
-        shutil.copytree(root / name, suite / name, ignore=ignore)
+        shutil.copytree(root / name, suite / name, ignore=clean_input_ignore)
     # Runner's payload helper imports this exact lock and acquisition code.
     runtime = suite / "scripts/runtime"
     runtime.mkdir(parents=True)
     for name in ("dependencies.py", "dependencies.lock.json"):
         shutil.copy2(root / "scripts/runtime" / name, runtime / name)
-    shutil.copytree(uc, destination / "source/undercurrent", ignore=ignore)
+    shutil.copytree(uc, destination / "source/undercurrent", ignore=clean_input_ignore)
     return suite / "workflow/runner"

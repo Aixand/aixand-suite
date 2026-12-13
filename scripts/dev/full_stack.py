@@ -75,6 +75,7 @@ def cargo_sources(root, undercurrent):
 
 
 def build_native(root, profile, run):
+    run([sys.executable, '-B', root / 'scripts/verify-workflow-ir.py', '--runner'], cwd=root)
     undercurrent = Path(profile['sources']['undercurrent']['path']).parent.resolve()
     rust = subprocess.check_output(['rustc', '-vV'], cwd=root, text=True)
     host = next(line.removeprefix('host: ') for line in rust.splitlines() if line.startswith('host: '))

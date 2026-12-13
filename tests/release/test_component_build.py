@@ -10,7 +10,7 @@ import sys
 import tempfile
 import tomllib
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts/release'))
@@ -62,15 +62,25 @@ class ComponentBuildTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary, patch.object(release_build, 'run') as run, \
                 patch.object(release_build, 'stage', return_value={}) as staging, \
                 patch.object(release_build, 'package', return_value={'packaged': True}):
+            root = Path(temporary)
+            expected = []
             for component in ('python-sdk', 'runner-client'):
-                result = release_build.build(component, Path(temporary) / component, 'macos-arm64')
+                result = release_build.build(component, root / component, 'macos-arm64')
+                item = release_build.load_catalog()['components'][component]
                 self.assertEqual(result['activation'], 'consumer-build')
                 self.assertEqual(result['distributions'], 'distributions')
-                self.assertEqual(result['version'], release_build.source_version(ROOT, release_build.load_catalog()['components'][component]))
+                self.assertEqual(result['version'], release_build.source_version(ROOT, item))
                 staging.assert_not_called()
-            release_build.build('connect', Path(temporary) / 'connect', 'macos-arm64')
+                if component == 'runner-client':
+                    expected.append(call(sys.executable, '-B', ROOT / 'scripts/verify-workflow-ir.py', '--runner'))
+                expected.append(call('uv', 'build', '--wheel', '--sdist', '--no-sources', '--out-dir',
+                                     root / component / 'distributions', ROOT / item['root']))
+            release_build.build('connect', root / 'connect', 'macos-arm64')
             self.assertEqual(staging.call_args.args[1], 'connect')
-            self.assertEqual(run.call_count, 3)
+            connect = release_build.load_catalog()['components']['connect']
+            expected.append(call('uv', 'build', '--wheel', '--sdist', '--no-sources', '--out-dir',
+                                 root / 'connect' / 'distributions', ROOT / connect['root']))
+            self.assertEqual(run.call_args_list, expected)
 
     def test_tag_and_manual_roles_survive_preflight_and_native_build(self):
         version = release_build.source_version(ROOT, release_build.load_catalog()['components']['desktop'])

@@ -1,6 +1,6 @@
-import { openChatSettings, expect, test, type Page, type WebSocketRoute } from './fixtures'
+import { openChatSettings, setChatMessageTiming, expect, test, type Page, type WebSocketRoute } from './fixtures'
 import AxeBuilder from '@axe-core/playwright'
-import type { BackgroundActivity, ChatLaunch, ChatSnapshot, ChatTerminal } from '../src/chats/model'
+import type { BackgroundActivity, ChatLaunch, ChatRequest, ChatSnapshot, ChatTerminal } from '../src/chats/model'
 import type { Discovery } from '../src/projects/model'
 import { toolCardEntries } from '../src/chats/toolCardEntries'
 
@@ -28,9 +28,10 @@ function terminal(status: ChatTerminal['status']): ChatTerminal {
     url: null, createdAt: 1, updatedAt: 2, error: status === 'unavailable' ? 'The terminal is unavailable. Reconnect to inspect it.' : null }
 }
 
-async function openConversation(page: Page, chat = conversation(), background?: BackgroundActivity, stopFailures = 0, backgroundProtocol = true) {
+async function openConversation(page: Page, chat = conversation(), background?: BackgroundActivity, stopFailures = 0, backgroundProtocol = true,
+  approvals?: { childChatId: string; title: string; request: ChatRequest }[]) {
   if (background) chat.chatCapabilities = { queue: true, steer: true, workflows: false, ...chat.chatCapabilities, background: true }
-  const ready = backgroundProtocol ? { type: 'ready', capabilities: { backgroundActivity: true } } : { type: 'ready' }
+  const ready = backgroundProtocol ? { type: 'ready', capabilities: { backgroundActivity: true, delegatedApprovals: approvals !== undefined } } : { type: 'ready' }
   let socket: WebSocketRoute
   const operations: { op: string; args: Record<string, unknown> }[] = []
   await page.routeWebSocket('**/api/carrier/ws', (route) => {
@@ -50,7 +51,10 @@ async function openConversation(page: Page, chat = conversation(), background?: 
       if (message.op === 'chat-background-stop' && background) background.processes = background.processes.filter(row => row.id !== message.args.processId)
       if (message.op === 'chat-terminal-open') { chat.terminal = terminal('queued'); chat.revision++ }
       if (message.op === 'chat-terminal-release') { chat.terminal = terminal('released'); chat.revision++ }
-      const result = message.op === 'chat-background' ? background ?? {} : message.op === 'chat-background-stop' ? { terminated: true } :
+      if (message.op === 'chat-answer' && approvals) approvals = approvals.filter(row =>
+        row.childChatId !== message.args.chatId || row.request.requestId !== message.args.requestId)
+      const result = message.op === 'chat-delegated-approvals' ? { approvals } :
+        message.op === 'chat-background' ? background ?? {} : message.op === 'chat-background-stop' ? { terminated: true } :
         message.op === 'chat-background-process' ? { text: 'Development server listening on port 3000.' } :
         message.op === 'chat-background-agent' ? { items: [{ id: 'child-reply', type: 'agentMessage', text: 'Reviewing the background task.' }] } : message.op === 'catalog' ? {
         profiles: [{ id: 'codex/work', profile: 'work', provider: 'codex', auth: null, active_runs: 0 }], auths: [], capabilities: [], cwd: chat.cwd,
@@ -78,6 +82,35 @@ async function openConversation(page: Page, chat = conversation(), background?: 
     emitLaunch(launch: ChatLaunch) { socket.send(JSON.stringify({ type: 'launch-updated', launch })) },
   }
 }
+
+test('parent chat sends each approval decision to its delegated worker', async ({ page }) => {
+  const approveChild = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+  const denyChild = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+  const approveRequest = 'a'.repeat(32)
+  const denyRequest = 'b'.repeat(32)
+  const request = (id: string): ChatRequest => ({
+    requestId: id, method: 'mcpServer/elicitation/request',
+    params: { mode: 'form', _meta: { codex_approval_kind: 'mcp_tool_call' },
+      requestedSchema: { type: 'object' }, message: 'Allow this worker to submit its result?' },
+  })
+  const fixture = await openConversation(page, { ...conversation(), backendRoute: 'managed' }, undefined, 0, true, [
+    { childChatId: approveChild, title: 'Review the document', request: request(approveRequest) },
+    { childChatId: denyChild, title: 'Review the notes', request: request(denyRequest) },
+  ])
+  const approvals = page.getByRole('region', { name: 'Delegated worker approvals' })
+  await expect(approvals).toBeVisible()
+  await expect(approvals.getByText('Delegated worker · Review the document')).toBeVisible()
+  await approvals.getByRole('button', { name: 'Approve once' }).first().click()
+  await expect(approvals.getByText('Delegated worker · Review the document')).toHaveCount(0)
+  await approvals.getByRole('button', { name: 'Deny' }).click()
+  await expect(approvals).toHaveCount(0)
+  expect(fixture.operations.find(row => row.op === 'chat-delegated-approvals')?.args).toEqual({ chatId })
+  expect(fixture.operations.filter(row => row.op === 'chat-answer').map(row => row.args)).toEqual([
+    expect.objectContaining({ chatId: approveChild, requestId: approveRequest, decision: 'accept' }),
+    expect.objectContaining({ chatId: denyChild, requestId: denyRequest, decision: 'decline' }),
+  ])
+  await expect(page).toHaveURL(new RegExp(`#/chat/${chatId}$`))
+})
 
 test('activity row stays visible through a turn and yields to approval requests', async ({ page }) => {
   const fixture = await openConversation(page)
@@ -305,6 +338,7 @@ for (const theme of ['light', 'dark']) {
     const chat = conversation()
     chat.title += ' with a long conversation title that should truncate rather than wrap onto a second line'
     chat.status = 'running'
+    chat.turnId = 'mobile-turn'
     chat.items[chat.items.length - 1].text = 'I’m checking the conversation status indicators.'
     const fixture = await openConversation(page, chat)
     const status = page.getByRole('status', { name: 'Conversation status', exact: true })
@@ -319,6 +353,7 @@ for (const theme of ['light', 'dark']) {
     expect(bounds.x + bounds.width).toBeLessThanOrEqual(320)
     expect(bounds.x + bounds.width <= stopBounds.x || bounds.y >= stopBounds.y + stopBounds.height || bounds.y + bounds.height <= stopBounds.y).toBe(true)
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    await page.getByRole('textbox', { name: 'Instructions', exact: true }).fill('Add context')
     const sendBounds = (await page.getByRole('button', { name: 'Add to current turn', exact: true }).boundingBox())!
     const callBounds = (await page.getByRole('button', { name: 'Vox assistant', exact: true }).boundingBox())!
     expect(sendBounds.y + sendBounds.height).toBeLessThanOrEqual(callBounds.y)
@@ -327,6 +362,7 @@ for (const theme of ['light', 'dark']) {
     await page.screenshot({ path: `artifacts/chat-status/${theme}-mobile.png`, fullPage: true })
     await page.evaluate(() => { document.documentElement.style.fontSize = '200%' })
     await expect(page.getByRole('heading', { name: chat.title, exact: true })).toBeVisible()
+    await page.getByRole('textbox', { name: 'Instructions', exact: true }).clear()
     await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeVisible()
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     await page.screenshot({ path: `artifacts/chat-status/${theme}-mobile-enlarged.png`, fullPage: true })
@@ -664,11 +700,13 @@ test('general chats hide directories and selecting then clearing a project resto
   await expect(page.locator('.command-directory-context')).toHaveCount(0)
   await expect(page.getByLabel('Project directory')).toHaveCount(0)
   await expect(page.getByText(chat.cwd, { exact: true })).toHaveCount(0)
-  await (await openChatSettings(page)).getByRole('button', { name: / Project$/ }).click()
+  await page.getByRole('button', { name: 'Add context and tools', exact: true }).click()
+  await page.getByRole('button', { name: 'Select project', exact: true }).click()
   await page.getByRole('option', { name: /^Aixand/ }).click()
   await expect(page.getByRole('heading', { name: 'What are we working on?' })).toBeVisible()
-  await expect(page.locator('.command-composer-options > .command-context-picker--project')).toContainText('Aixand')
-  await (await openChatSettings(page)).getByRole('button', { name: / Project$/ }).click()
+  const project = page.getByRole('group', { name: 'Selected context' }).getByRole('button', { name: /^Aixand.* Project$/ })
+  await expect(project).toBeVisible()
+  await project.click()
   await page.getByRole('option', { name: /^No project/ }).click()
   await expect(page.getByRole('heading', { name: 'Where should we start?' })).toBeVisible()
   await expect(page.locator('.command-directory-context')).toHaveCount(0)
@@ -886,7 +924,7 @@ test('a terminal turn allows web steering, queued follow-ups, Stop, and approval
   await expect.poll(() => fixture.operations.find((message) => message.op === 'chat-steer')?.args).toMatchObject({
     chatId, text: 'Extra context from web', expectedTurnId: 'terminal-turn',
   })
-  await (await openChatSettings(page)).getByRole('combobox', { name: 'Message timing', exact: true }).selectOption('queue')
+  await setChatMessageTiming(page, 'queue')
   await prompt.fill('Next task from web')
   await prompt.press('Enter')
   await expect.poll(() => fixture.operations.find((message) => message.op === 'chat-queue')?.args.text).toBe('Next task from web')

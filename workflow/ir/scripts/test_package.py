@@ -9,6 +9,11 @@ spec = importlib.util.spec_from_file_location("ir_package", Path(__file__).with_
 package = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(package)
 
+IR_PACKAGES = {
+    "aixand-ir", "aixand-ir-runner", "aixand-ir-verifier", "aixand-ir-cli",
+    "aixand-ir-aixand", "aixand-ir-frontend", "aixand-ir-authoring",
+}
+
 
 class PackageTests(unittest.TestCase):
     def setUp(self):
@@ -22,9 +27,9 @@ class PackageTests(unittest.TestCase):
         package.package(two)
         release = package.verify(one)
         self.assertEqual((one / "manifest.json").read_bytes(), (two / "manifest.json").read_bytes())
-        self.assertEqual({row["name"] for row in release["packages"]}, {
-            "aixand-ir", "aixand-ir-runner", "aixand-ir-verifier", "aixand-ir-cli", "aixand-ir-aixand", "aixand-ir-frontend"})
+        self.assertEqual({row["name"] for row in release["packages"]}, IR_PACKAGES)
         self.assertIn("examples/verifier.json", release["files"])
+        self.assertIn("crates/aixand-ir-authoring/schemas/authoring-v1.schema.json", release["files"])
         self.assertFalse(any("target/" in path or ".venv/" in path for path in release["files"]))
 
     def test_corrupt_archive_and_unrelated_output_are_rejected(self):
@@ -50,15 +55,15 @@ class PackageTests(unittest.TestCase):
     def test_runner_source_bundle_relocates_ir_without_suite_checkout(self):
         runner = self.root / "runner"
         runner.mkdir()
-        (runner / "Cargo.toml").write_text('[package]\nname="aixand-job-runner"\nversion="0.1.0"\n[dependencies]\naixand-ir={version="0.1.0", path = "../ir/crates/aixand-ir"}\n')
+        (runner / "Cargo.toml").write_text('[package]\nname="aixand-job-runner"\nversion="0.1.0"\nrepository="https://github.com/Aixand/aixand-suite"\n[dependencies]\naixand-ir={version="0.1.0", path = "../ir/crates/aixand-ir"}\n')
         (runner / "examples").mkdir()
         (runner / "examples/verify.json").write_text('{}')
         prefix, entries, release = package.collect(runner=runner)
-        self.assertNotIn(b"aixand-suite", entries["runner/Cargo.toml"][0])
+        self.assertEqual(entries["runner/Cargo.toml"][0], (runner / "Cargo.toml").read_bytes())
         self.assertIn(b"../ir/crates/aixand-ir", entries["runner/Cargo.toml"][0])
         self.assertIn("runner/examples/verify.json", entries)
         output = self.root / "artifact"
         package.package(output, runner=runner)
         self.assertTrue(package.verify(output)["runner"])
         self.assertTrue(prefix.startswith("aixand-runtime-source-"))
-        self.assertEqual(len(release["packages"]), 7)
+        self.assertEqual({row["name"] for row in release["packages"]}, IR_PACKAGES | {"aixand-job-runner"})

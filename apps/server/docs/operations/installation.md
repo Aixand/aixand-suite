@@ -89,6 +89,57 @@ aixand-server stop
 | Network | Loopback 8753 by default; origin changes require service restart |
 | Authority | Single OS owner, not multi-user account isolation |
 
+On Linux, Server registers automatic startup as a systemd user service with
+`KillMode=mixed` so the Server can coordinate shutdown with Runner and the other
+workspace services. Upgrading refreshes an existing unit that matches the
+previous generated content. Unit enablement and custom unit files are preserved.
+
+### Scheduled automation
+
+Server installations that bundle Conductor can run the Automation worker alongside
+Runner. Stop the workspace before adding, editing, or moving its private
+`config/automation.json`. Use absolute paths and replace the example Work Manager
+IDs with the intended workspace and actor. Supply an IR CLI that supports
+workflow authoring. Work dispatch also needs an installed Work Manager Python
+environment and its existing database.
+
+```json
+{
+  "schema": 1,
+  "irCli": "/path/to/aixand-ir",
+  "workManager": {
+    "python": "/path/to/work-manager/bin/python",
+    "database": "/path/to/work-manager.sqlite3",
+    "workspaceId": "11111111-1111-4111-8111-111111111111",
+    "actorId": "22222222-2222-4222-8222-222222222222"
+  }
+}
+```
+
+Omit `workManager` for schedules that only run workflows. The Server's
+authenticated workflow API and the worker use the same definition store and
+workspace scope. Existing `SUITE_CONDUCTOR_DEFINITIONS_HOME` and
+`SUITE_CONDUCTOR_IR_CLI` settings in `config/runtime.env` take precedence. The
+worker retains schedules and operation receipts under `conductor-automation`
+in the workspace. `automation` and `work` commands take JSON on standard input.
+
+```sh
+aixand-server automation check
+aixand-server start
+printf '%s\n' '{}' | aixand-server automation list
+aixand-server status
+aixand-server logs automation
+```
+
+Use the exact published definition reference when creating a workflow schedule.
+For Work Manager, register a scoped policy with `work schedule-dispatch` and
+`onAutomation` set to `true`, then create an Automation schedule with that policy
+key as the `work` target. Inspect the occurrence and work attempt before using
+`work sync` to record its result. Work Manager retains its own completion decision.
+
+Stop the Server and move `config/automation.json` aside to opt out. The next start
+runs the regular Server services. Retained schedules and results remain on disk.
+
 ### Provider setup
 
 Configure provider software and sign-in on the Server host:

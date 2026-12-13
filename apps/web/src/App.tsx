@@ -36,6 +36,9 @@ const Terminals = lazy(() =>
 const WorkflowBuilder = lazy(() =>
   import('./pages/WorkflowBuilder').then((module) => ({ default: module.WorkflowBuilder })),
 )
+const WorkflowEditor = lazy(() =>
+  import('./pages/WorkflowEditor').then((module) => ({ default: module.WorkflowEditor })),
+)
 const WorkflowRun = lazy(() => import('./workflows/WorkflowRun').then((module) => ({ default: module.WorkflowRun })))
 
 const destinations = [
@@ -181,7 +184,10 @@ function WorkspaceApp() {
     return () => window.removeEventListener('hashchange', listener)
   }, [])
   const page = route.split(/[/?]/)[0]
-  const focusedChat = page === 'chat' && (route === 'chat' || route === 'chat/supervising' || Boolean(chatSession(route)))
+  const chatId = chatSession(route)
+  const monitorId = commandMonitor(route)
+  const detachedMonitor = monitorId && !workspace.chats.chats.some(chat => chat.id === chatId)
+  const focusedChat = page === 'chat' && !detachedMonitor && (route === 'chat' || route === 'chat/supervising' || Boolean(chatId))
   const workflow = workflows.workflows.find((item) => item.id === workflowId(route))
   const runKey = workflowRunKey(route)
   const activeTitle =
@@ -253,11 +259,16 @@ function WorkspaceApp() {
             </Suspense>
           ) : route === 'workflows' ? (
             <Workflows workflows={workflows.workflows} onOpen={openWorkflow}
+              onOpenEditor={() => navigate('workflows/authoring/ir')}
               agents={workspace.agents} projects={workspace.projects.projects}
               create={workflows.create} notice={workflows.storageError || workflows.notice}
               runs={workspace.chats.workflowRuns} onOpenRun={(key) => navigate(`workflows/runs/${encodeURIComponent(key)}`)}
               runError={workspace.chats.workflowError} runLoading={workspace.chats.workflowLoading}
               nextOffset={workspace.chats.workflowNextOffset} loadRuns={workspace.chats.loadWorkflowRuns} />
+          ) : route === 'workflows/authoring/ir' ? (
+            <Suspense fallback={<PageLoading label="Loading workflow editor…" />}>
+              <WorkflowEditor onPlans={() => navigate('workflows')} />
+            </Suspense>
           ) : page === 'workflows' && runKey ? (
             <Suspense fallback={<PageLoading label="Loading workflow run…" />}>
               <WorkflowRun key={runKey} runKey={runKey} workspace={workspace} navigate={navigate} library={workflows} />
@@ -275,10 +286,10 @@ function WorkspaceApp() {
               action={<Button onPress={() => navigate('workflows')}>Back to workflows</Button>} />
           ) : route === 'home' ? (
             <Home workspace={workspace} workflows={workflows.workflows} navigate={navigate} onSearch={() => setSearchOpen(true)} />
-          ) : route.startsWith('chat/supervision/') && commandMonitor(route) ? (
-            <SupervisionLink workspace={workspace} navigate={navigate} monitorId={commandMonitor(route)!} />
-          ) : page === 'chat' && (route === 'chat' || route === 'chat/supervising' || chatSession(route)) ? (
-            <ChatPage workspace={workspace} navigate={navigate} chatId={chatSession(route)} supervisionId={commandMonitor(route)} supervisingOnly={route === 'chat/supervising'} workflows={workflows.workflows} />
+          ) : detachedMonitor && monitorId ? (
+            <SupervisionLink workspace={workspace} navigate={navigate} monitorId={monitorId} />
+          ) : page === 'chat' && (route === 'chat' || route === 'chat/supervising' || chatId) ? (
+            <ChatPage workspace={workspace} navigate={navigate} chatId={chatId} supervisionId={monitorId} supervisingOnly={route === 'chat/supervising'} workflows={workflows.workflows} />
           ) : route === 'carrier' ? (
             <Carrier workspace={workspace} navigate={navigate} />
           ) : page === 'agents' && agentSection(route) ? (

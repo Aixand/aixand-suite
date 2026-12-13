@@ -33,12 +33,13 @@ export class AgentsService implements OnApplicationBootstrap, OnApplicationShutd
     this.commandSource = handler;
   }
   private async answerCommandSource(child: ChildProcessWithoutNullStreams, message: BridgeMessage) {
-    let response: { result?: unknown; error?: string };
+    let response: { result?: unknown; error?: string; code?: string };
     try {
       if (!this.commandSource || typeof message.operation !== 'string') throw new Error('Inbox observation adapter is unavailable.');
       response = { result: await this.commandSource(message.operation, message.args ?? {}) };
     } catch (error) {
-      response = { error: error instanceof Error ? error.message : 'Inbox observation failed.' };
+      const code = error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : undefined;
+      response = { error: error instanceof Error ? error.message : 'Inbox observation failed.', code };
     }
     if (this.bridge === child && !child.stdin.destroyed && child.stdin.writableLength < 256 * 1024)
       child.stdin.write(JSON.stringify({ id: randomUUID(), op: 'command-source-response', args: { id: message.id, ...response } }) + '\n');

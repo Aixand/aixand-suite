@@ -48,11 +48,38 @@ def executable(path, text):
     path.chmod(0o755)
 
 
+def stage_conductor(source, destination):
+    source = source.resolve(strict=True)
+    entrypoints = (
+        'orchestration/conversation/dist/cli.js',
+        'orchestration/workflows/dist/local.js',
+        'orchestration/supervision/dist/cli.js',
+        'orchestration/operation-management/dist/cli.js',
+        'orchestration/operation-management/dist/local.js',
+    )
+    if not (source / 'node_modules').is_dir() or not all((source / 'packages' / name).is_file() for name in entrypoints):
+        raise ValueError('Build Conductor and install its locked production dependencies first')
+    for path in source.rglob('*'):
+        if path.is_symlink():
+            raise ValueError(f'Use the link-free Conductor Suite package: {path.relative_to(source)}')
+        if not path.is_dir() and not path.is_file():
+            raise ValueError(f'Unsupported file in Conductor runtime: {path.relative_to(source)}')
+    copy(source, destination)
+
+
 def finish(args, manifest):
     run('python3', SUITE/'scripts/runtime/provider-payload.py', RUNTIME)
     if not (RUNTIME/'scripts/release').exists():
         copy(SUITE/'scripts/release', RUNTIME/'scripts/release')
     run(sys.executable, SUITE/'services/connect/build_companion.py', RUNTIME/'connect/companion.pyz')
+    if args.conductor_runtime:
+        stage_conductor(args.conductor_runtime, RUNTIME/'conductor')
+    if args.managed_connect_archives:
+        sys.path.insert(0, str(SUITE/'scripts/release'))
+        from connect_payload import stage_managed
+        # A native Suite build can include independently qualified companion
+        # versions. Component releases pass an exact version to the stager.
+        stage_managed(args.managed_connect_archives, RUNTIME/'connect', None)
     target = ('macos-' if sys.platform == 'darwin' else 'linux-') + ('arm64' if platform.machine() in ('arm64', 'aarch64') else 'x86_64') + ('' if sys.platform == 'darwin' else '-gnu')
     run(sys.executable, SUITE/'scripts/release/baseline.py', SUITE, RUNTIME, manifest['role'], target)
     component_versions = json.loads(run(sys.executable, SUITE/'scripts/release/components.py', 'list', capture=True))
@@ -90,7 +117,9 @@ def finish(args, manifest):
         run(RUNTIME/'bin/aixand-runtime', 'doctor', env={'HOME': str(home), 'AIXAND_LOCAL_HOME': str(Path(temporary)/'state')})
     verifier = 'verify-server.mjs' if args.package == 'server' else 'verify.mjs'
     run(RUNTIME/'python/bin/python3', '-I', '-B', '-c',
-        'import agent_manager, conversation_manager, carrier, undercurrent; from runner_client import Client')
+        'import agent_manager, conversation_manager, carrier, undercurrent; '
+        'from conversation_manager.conversation import Conversation; from runner_client import Client; '
+        'assert callable(Conversation.transcript)')
     run(RUNTIME/'python/bin/python3', '-B', '-m', 'unittest', 'discover',
         '-s', SUITE/'scripts/runtime', '-p', 'test_provider_cleanup.py', '-v')
     run(RUNTIME/'node/bin/node', SUITE/'scripts/runtime'/verifier, RUNTIME)
@@ -98,8 +127,14 @@ def finish(args, manifest):
     products = args.product_releases
     if products is None:
         products = OUTPUT/'products-kit'
+        conductor_args = ['--conductor', args.conductor_product] if args.conductor_product else []
         run(sys.executable, SUITE/'scripts/package-products.py', '--source', SOURCE,
-            '--build', '--work', OUTPUT/'product-builds', '--output', products)
+            '--build', '--work', OUTPUT/'product-builds', '--output', products, *conductor_args)
+    elif args.conductor_product:
+        extended = OUTPUT/'products-with-conductor'
+        run(sys.executable, SUITE/'scripts/package-products.py', '--source', SOURCE, '--base-kit', products,
+            '--conductor', args.conductor_product, '--output', extended)
+        products = extended
     return build_editions(RUNTIME, products, OUTPUT/'installers', args.edition,
         desktop=None if args.runtime_only else SUITE/'apps/desktop', native=CACHE/'native/release',
         package=args.package, native_installers=not args.runtime_only)
@@ -113,12 +148,17 @@ def main():
     parser.add_argument('--cache', type=Path, default=CACHE)
     parser.add_argument('--node', type=Path, default=Path('/opt/node'))
     parser.add_argument('--product-releases', type=Path)
+    parser.add_argument('--conductor-runtime', type=Path)
+    parser.add_argument('--conductor-product', type=Path)
+    parser.add_argument('--managed-connect-archives', type=Path)
     parser.add_argument('--edition', choices=['distributed'], default='distributed')
     parser.add_argument('--package', choices=['desktop', 'client', 'server', 'both', 'all'], default='all')
     parser.add_argument('--without-voice', action='store_true')
     parser.add_argument('--runtime-only', action='store_true')
     parser.add_argument('--finish-only', action='store_true', help='Repackage an already-built runtime after local validation')
     args = parser.parse_args()
+    if args.conductor_runtime and args.conductor_product:
+        parser.error('Choose the packaged Conductor product or the embedded development runtime')
     SOURCE, OUTPUT, CACHE = args.source.resolve(), args.output.resolve(), args.cache.resolve()
     SUITE, RUNTIME = SOURCE/'aixand-suite', OUTPUT/'runtime'
     OUTPUT.mkdir(exist_ok=True)
@@ -130,6 +170,8 @@ def main():
     if args.package == 'client':
         if args.runtime_only or args.finish_only:
             parser.error('Client has no runtime archive; build its native installer')
+        if args.conductor_runtime or args.conductor_product or args.managed_connect_archives:
+            parser.error('Client cannot include Server runtime inputs')
         from client_package import build as build_client
         record = build_client(SUITE/'apps/desktop', OUTPUT/'installers/client', native=CACHE/'native/release')
         (OUTPUT/'installers/installers.json').write_text(json.dumps({'schema': 1, 'publication': 'not-published', 'editions': [record]}, indent=2)+'\n')
@@ -236,7 +278,7 @@ def main():
         executable(RUNTIME/'bin'/name, '#!/bin/sh\nroot=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)\nexec "$root/node/bin/node" "$root/runtime.mjs" exec '+name+' "$@"\n')
     for name in ['uv', 'uvx']:
         copy(Path(shutil.which(name)), RUNTIME/'bin'/name)
-    for name in ['activation.mjs', 'component-updates.mjs', 'component-update-worker.mjs', 'component-launcher.mjs', 'dependencies.lock.json', 'updates.mjs', 'update-worker.mjs', 'update-config.json', 'runtime.mjs', 'package-model.mjs', 'server-cli.mjs', 'server-installer.mjs', 'server-startup.mjs', 'desktop-client.mjs', 'setup.mjs', 'products.mjs', 'product-selection.mjs', 'product-feed.mjs', 'product-updates.mjs', 'product-update-worker.mjs', 'product-launcher.mjs', 'product-update-artifact.py', 'uc-connections.mjs', 'installation-plan.mjs', 'component-inventory.mjs', 'terminal-ui.mjs', 'cleanup.mjs', 'provider-cleanup.py', 'cleanup_processes.py', 'product-cleanup.py', 'platform.mjs', 'windows-tools.mjs', 'restore-links.mjs', 'python-entry.py']:
+    for name in ['activation.mjs', 'component-updates.mjs', 'component-update-worker.mjs', 'component-launcher.mjs', 'dependencies.lock.json', 'updates.mjs', 'update-worker.mjs', 'update-config.json', 'runtime.mjs', 'package-model.mjs', 'server-cli.mjs', 'server-installer.mjs', 'server-startup.mjs', 'server-automation.mjs', 'desktop-client.mjs', 'setup.mjs', 'products.mjs', 'product-selection.mjs', 'product-feed.mjs', 'product-updates.mjs', 'product-update-worker.mjs', 'product-launcher.mjs', 'product-update-artifact.py', 'uc-connections.mjs', 'installation-plan.mjs', 'component-inventory.mjs', 'terminal-ui.mjs', 'cleanup.mjs', 'provider-cleanup.py', 'cleanup_processes.py', 'product-cleanup.py', 'platform.mjs', 'windows-tools.mjs', 'restore-links.mjs', 'python-entry.py']:
         copy(SUITE/'scripts/runtime'/name, RUNTIME/name)
     (RUNTIME/'providers.toml').write_text(
         "# Provider definitions come from Agent Manager's platform defaults.\n")

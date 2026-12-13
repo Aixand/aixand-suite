@@ -5,14 +5,21 @@ No provider wire calls, terminal emulation, or duplicate message delivery queues
 
 import asyncio
 import base64
+from contextlib import closing
 from dataclasses import asdict, is_dataclass
 import json
+import os
 from pathlib import Path
 import sqlite3
 import uuid
 
 from .errors import OrchestrationError
-from .optional import require
+from .optional import available, require
+from .resources import ResourceCapture, snapshot_evidence
+
+
+def task_reports_configured(executions=None):
+    return available("carrier") and bool(os.environ.get("CARRIER_DATABASE") or executions and executions.report_transport)
 
 
 def portable(value):
@@ -74,8 +81,28 @@ class ExecutionServices:
             self._db.execute(
                 "CREATE TABLE IF NOT EXISTS execution_operations (id TEXT PRIMARY KEY, intent TEXT NOT NULL, body TEXT NOT NULL)"
             )
+            self._db.execute(
+                "CREATE INDEX IF NOT EXISTS execution_conversation_send_attempt ON execution_operations "
+                "(json_extract(body, '$.target_id'), json_extract(body, '$.child_operation_id')) "
+                "WHERE json_extract(body, '$.tool') = 'send_conversation_message'"
+            )
             self._db.commit()
         return self._db
+
+    def recorded_conversation_send(self, conversation_id, attempt_id):
+        """Read the retained send identity and text for an exact conversation attempt."""
+        row = self.db.execute(
+            "SELECT id,intent FROM execution_operations "
+            "WHERE json_extract(body, '$.tool') = 'send_conversation_message' "
+            "AND json_extract(body, '$.target_id') = ? AND json_extract(body, '$.child_operation_id') = ?",
+            (conversation_id, attempt_id),
+        ).fetchone()
+        if row is None:
+            return None
+        name, args = json.loads(row[1])
+        if name == "send_conversation_message" and args.get("conversation_id") == conversation_id:
+            return row[0], args.get("text")
+        return None
 
     def save_binding(self, row):
         with self.db:
@@ -94,8 +121,22 @@ class ExecutionServices:
         if not isinstance(identifiers, (list, tuple)) or len(identifiers) > 100 or any(not isinstance(key, str) for key in identifiers):
             raise OrchestrationError("validation", "Read at most 100 task identities")
         identifiers = list(dict.fromkeys(identifiers))
+        if not identifiers:
+            return {}
+        marks = ",".join("?" for _ in identifiers)
+        return self._recorded_tasks(
+            f"SELECT id,body FROM delegated_tasks WHERE id IN ({marks})", identifiers,
+        )
+
+    def recorded_peer_group(self, group_id):
+        return self._recorded_tasks(
+            "SELECT id,body FROM delegated_tasks WHERE json_extract(body, '$.peer_group_id')=? ORDER BY id LIMIT 33",
+            (group_id,),
+        )
+
+    def _recorded_tasks(self, query, parameters):
         path = self.home / "execution-associations.sqlite3"
-        if not identifiers or not path.is_file():
+        if not path.is_file():
             return {}
         # Do not use self.db: its lazy initialization creates tables and chmods
         # the file. A separate read-only connection also sees committed updates
@@ -104,12 +145,88 @@ class ExecutionServices:
         try:
             if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='delegated_tasks'").fetchone():
                 return {}
-            marks = ",".join("?" for _ in identifiers)
             return {key: json.loads(body) for key, body in db.execute(
-                f"SELECT id,body FROM delegated_tasks WHERE id IN ({marks})", identifiers
+                query, parameters
             )}
         finally:
             db.close()
+
+    def inspect_delegated_task_binding(self, args):
+        from .task_reports import worker_address
+
+        path = self.home / "execution-associations.sqlite3"
+        missing = OrchestrationError(
+            "not_found", "No matching delegated conversation is retained by this owner"
+        )
+        if not path.is_file():
+            raise missing
+        with closing(
+            sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
+        ) as db:
+            db.execute("BEGIN")
+            if not db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='delegated_tasks'"
+            ).fetchone():
+                raise missing
+
+            def retained(table, key):
+                row = db.execute(
+                    f"SELECT body FROM {table} WHERE id=?", (key,)
+                ).fetchone()
+                return json.loads(row[0]) if row else {}
+
+            assignment_id, attempt = args["task_id"], args["attempt_id"]
+            source = retained("execution_operations", args["source_operation_id"])
+            task = retained("delegated_tasks", assignment_id)
+            if (
+                source.get("tool") != "delegate_conversation_task"
+                or source.get("child_operation_id") != assignment_id
+                or task.get("task_id") != assignment_id
+                or task.get("attempt_id") != attempt
+                or task.get("mode") != "conversation"
+                or task.get("report_transport") != "carrier"
+            ):
+                raise missing
+
+            conversation, turn = task.get("execution_id"), task.get("turn_id")
+            binding = retained("execution_bindings", conversation)
+            start = retained("execution_operations", task.get("start_operation"))
+            send = retained("execution_operations", task.get("send_operation"))
+            channel = task.get("report_channel") or {}
+            if (
+                not conversation
+                or not turn
+                or source["status"] not in ("completed", "uncertain")
+                or binding.get("mode") != "conversation"
+                or binding.get("task_id") != assignment_id
+                or binding.get("cwd") != task.get("cwd")
+                or not binding.get("reference")
+                or start.get("tool") != "start_conversation"
+                or start.get("status") != "completed"
+                or start.get("child_operation_id") != conversation
+                or send.get("tool") != "send_conversation_message"
+                or send.get("status") != "completed"
+                or send.get("target_id") != conversation
+                or ((send.get("result") or {}).get("result") or {}).get("turn_id")
+                != turn
+                or channel.get("transport") != "carrier"
+                or channel.get("sender") != worker_address(assignment_id, attempt)
+                or channel.get("recipient")
+                != f"orchestration/results/{assignment_id}/{attempt}"
+            ):
+                raise OrchestrationError(
+                    "assignment_not_ready",
+                    "The exact assignment, turn, and report channel are not confirmed",
+                )
+            return {
+                "schema": "orchestration-mcp/delegated-conversation-binding-1",
+                "source_operation_id": args["source_operation_id"],
+                "task_id": assignment_id,
+                "attempt_id": attempt,
+                "conversation_id": conversation,
+                "turn_id": turn,
+                "cwd": task["cwd"],
+            }
 
     def binding(self, identifier, mode=None):
         found = self.db.execute(
@@ -221,7 +338,6 @@ class ExecutionServices:
         """Open a saved chat. Restore only after its process owner is confirmed stopped."""
         async with self.lock:
             row = self.binding(identifier, "conversation")
-            environment = row.get('environment_id') or (row.get('agent_reference') or {}).get('environment_id')
             client = self.conversation_client()
             old = row["reference"]
             runtime = old["recovery"]["connection_ref"]["runtime_ref"]
@@ -238,23 +354,30 @@ class ExecutionServices:
                 observation = await client.inspect_runtime(runtime)
             if observation.get("state") not in ("stopped", "exited", "failed"):
                 raise OrchestrationError("uncertain", "The conversation owner is not confirmed stopped", uncertain=True)
-            if environment:
-                self.signin_handover().check(row['provider'], environment)
             resume_id = "execution-resume:" + old["session_id"]
-            options = {}
-            if row['provider'] == 'claude':
-                options['resolve_credential'] = self.resolve_claude_credential
-            if row['provider'] in ('claude', 'copilot'):
+            if (row.get("provider") or old.get("backend_id")) in ("claude", "copilot"):
                 if operation_id:
                     resume_id += ":" + operation_id
-            chat = await client.resume_conversation(old, operation_id=resume_id, **options)
-            row["reference"] = chat.reference
-            self.save_binding(row)
-            previous = self.chats.pop(identifier, None)
-            if previous is not None:
-                await previous.disconnect()
-            self.chats[identifier] = chat
-            return row
+            return await self.resume_retained(row, resume_id)
+
+    async def resume_retained(self, row, operation):
+        environment = row.get("environment_id") or (row.get("agent_reference") or {}).get("environment_id")
+        provider = row.get("provider") or row["reference"].get("backend_id")
+        if environment and provider:
+            self.signin_handover().check(provider, environment)
+        options = {}
+        if provider == "claude":
+            options["resolve_credential"] = self.resolve_claude_credential
+        restored = await self.conversation_client().resume_conversation(
+            row["reference"], operation_id=operation, **options,
+        )
+        row["reference"] = restored.reference
+        self.save_binding(row)
+        previous = self.chats.get(row["id"])
+        self.chats[row["id"]] = restored
+        if previous is not None and previous is not restored:
+            await previous.disconnect()
+        return row
 
     def task_services(self):
         if self._delegations is None:
@@ -292,6 +415,10 @@ class ExecutionServices:
             args = {**args, "claude_credential_id": claude_credential_id}
         if name == "start_conversation" and "cwd" not in args:
             raise OrchestrationError("validation", "Resolve a project target through the orchestration backend or provide cwd")
+        if name == "inspect_delegated_task_binding":
+            if enabled_modes is not None and "conversations" not in enabled_modes:
+                raise OrchestrationError("unavailable", "Conversation mode is disabled")
+            return self.inspect_delegated_task_binding(args)
         if name in DELEGATION_NAMES:
             return await self.task_services().execute(
                 name,
@@ -310,6 +437,10 @@ class ExecutionServices:
             if name == "read_conversation_background_agent":
                 return portable(await chat.background_agent(args["agent_id"]))
             return portable(await chat.background_process(args["process_id"]))
+        if name in ("start_conversation", "start_terminal_execution") and args.get("concurrent"):
+            # Each launch claims its key and registers sign-in admission before awaiting
+            # the manager. The manager serializes allocation for shared environments.
+            return await self._run_execution(name, args)
         async with self.lock:
             if name == "list_execution_agents":
                 module = require("agents")
@@ -433,53 +564,59 @@ class ExecutionServices:
                             )
                             row.update(
                                 status="completed",
-                                result={field: binding["id"], "reference": reference},
+                                result={
+                                    field: binding["id"], "reference": reference,
+                                    **snapshot_evidence(binding),
+                                },
                             )
                             row.pop("message", None)
                             self.finish(row)
                 return {"operation": row, "sdk_evidence": portable(evidence)}
-            operation = None
-            if "operation_id" in args:
-                operation, fresh = self.claim(name, args)
-                if not fresh:
-                    return operation
-            try:
-                result = await self._execute(
-                    name, args, operation["child_operation_id"] if operation else None
+            return await self._run_execution(name, args)
+
+    async def _run_execution(self, name, args):
+        operation = None
+        if "operation_id" in args:
+            operation, fresh = self.claim(name, args)
+            if not fresh:
+                return operation
+        try:
+            result = await self._execute(
+                name, args, operation["child_operation_id"] if operation else None
+            )
+            if operation:
+                status = result.get("status") if isinstance(result, dict) else None
+                operation.update(
+                    status=status
+                    if status in ("failed", "unsupported", "uncertain")
+                    else "completed",
+                    result=portable(result),
                 )
-                if operation:
-                    status = result.get("status") if isinstance(result, dict) else None
-                    operation.update(
-                        status=status
-                        if status in ("failed", "unsupported", "uncertain")
-                        else "completed",
-                        result=portable(result),
-                    )
-                    operation.pop("message", None)
-                    return self.finish(operation)
-                return portable(result)
-            except Exception as error:
-                if operation:
-                    if name == 'start_conversation' and not getattr(error, 'uncertain', True):
-                        found = self.db.execute('SELECT body FROM execution_bindings WHERE id=?',
-                                                (operation['child_operation_id'],)).fetchone()
-                        if found:
-                            failed = json.loads(found[0])
-                            if not failed.get('reference'):
-                                failed['startup_failed'] = True
-                                self.save_binding(failed)
-                    # Dispatch may have happened. An error never authorizes another launch/write.
-                    operation.update(
-                        status="uncertain"
-                        if getattr(error, "uncertain", True)
-                        else "failed",
-                        error={
-                            "code": getattr(error, "code", "operation_failed"),
-                            "message": str(error)[:500],
-                        },
-                    )
-                    return self.finish(operation)
-                raise
+                operation.pop("message", None)
+                return self.finish(operation)
+            return portable(result)
+        except Exception as error:
+            if operation:
+                if name == 'start_conversation' and not getattr(error, 'uncertain', True):
+                    found = self.db.execute('SELECT body FROM execution_bindings WHERE id=?',
+                                            (operation['child_operation_id'],)).fetchone()
+                    if found:
+                        failed = json.loads(found[0])
+                        if not failed.get('reference'):
+                            failed['startup_failed'] = True
+                            self.save_binding(failed)
+                # Dispatch may have happened. Preserve the original intent and receipt.
+                operation.update(
+                    status="uncertain"
+                    if getattr(error, "uncertain", True)
+                    else "failed",
+                    error={
+                        "code": getattr(error, "code", "operation_failed"),
+                        "message": str(error)[:500],
+                    },
+                )
+                return self.finish(operation)
+            raise
 
     async def _execute(self, name, args, operation):
         if (
@@ -532,11 +669,27 @@ class ExecutionServices:
                 "agent_reference": selected["reference"],
                 "codex_server_mode": server_mode,
             }
+            settings = args.get("settings")
+            if "resources" in args:
+                try:
+                    snapshot = ResourceCapture().capture(args["resources"], cwd=args["cwd"])
+                except OrchestrationError:
+                    raise
+                except Exception as error:
+                    raise OrchestrationError(
+                        getattr(error, "code", None) or "resource_capture",
+                        str(getattr(error, "message", error))[:500],
+                    ) from error
+                settings = dict(settings or {})
+                if set(settings) & set(snapshot["settings"]):
+                    raise OrchestrationError("conflict", "Launch settings conflict with captured resources")
+                settings.update(snapshot["settings"])
+                binding["resource_snapshot"] = snapshot
             self.save_binding(binding)
             chat = await client.start_conversation(
                 agent=selected["reference"],
                 cwd=args["cwd"],
-                settings=args.get("settings"),
+                settings=settings,
                 **({"codex_server_mode": server_mode} if server_mode == "shared" else {}),
                 **({"credential_id": args["claude_credential_id"],
                     "resolve_credential": self.resolve_claude_credential} if args["provider"] == "claude" else {}),
@@ -547,6 +700,7 @@ class ExecutionServices:
             self.chats[identifier] = chat
             return {"conversation_id": identifier, "reference": chat.reference,
                     "cwd": args["cwd"], "project_id": args.get("project_id"),
+                    **snapshot_evidence(binding),
                     "codex_server_mode": server_mode}
         if name == "start_terminal_execution":
             client = self.terminal_client(args["provider"])
@@ -634,18 +788,24 @@ class ExecutionServices:
                     )
                 )
         row = self.binding(args["conversation_id"], "conversation")
-        if name in ('send_conversation_message', 'queue_conversation_message', 'run_conversation_command'):
+        if name in ('send_conversation_message', 'queue_conversation_message', 'queue_conversation_followup',
+                    'run_conversation_command'):
             environment = row.get('environment_id') or (row.get('agent_reference') or {}).get('environment_id')
             if environment:
                 handover = self.signin_handover()
                 handover.check(row['provider'], environment, delegated=handover.delegated(row.get('task_id')))
         client = self.conversation_client()
         ref = row["reference"]
+        if name == "resume_conversation":
+            restored = await self.resume_retained(row, operation)
+            return {"conversation_id": restored["id"], "reference": restored["reference"]}
         if name == "read_conversation_history":
+            supervision_events = args.get("supervision_events", False)
             page = await client.history(
-                ref, cursor=args.get("cursor", 0), limit=args.get("limit", 100)
+                ref, cursor=args.get("cursor", 0), limit=args.get("limit", 100),
+                **({"supervision_events": True} if supervision_events else {}),
             )
-            if ref.get("adapter_id") == "native-codex" and not page["has_more"] and args.get("include_transcript", True):
+            if ref.get("adapter_id") == "native-codex" and not supervision_events and not page["has_more"] and args.get("include_transcript", True):
                 try:
                     chat = await self.chat(row)
                     page["transcript"] = await chat.transcript()
@@ -672,6 +832,27 @@ class ExecutionServices:
             return await chat.stop_background_process(args["process_id"], operation_id=operation)
         if name == "get_conversation_capabilities":
             return await chat.capabilities()
+        if name == "fork_conversation":
+            capabilities = await chat.capabilities()
+            if not capabilities.get("operations", {}).get("fork", {}).get("supported"):
+                raise OrchestrationError("unsupported", "This conversation backend does not support forking")
+            receipt = await chat.connection.fork(ref, operation_id=operation)
+            if receipt["status"] != "completed":
+                return dict(receipt)
+            target = (receipt.get("result") or {}).get("session_ref")
+            if not target or target.get("session_id") == ref["session_id"]:
+                raise OrchestrationError("uncertain", "Fork did not return a distinct session", uncertain=True)
+            child = await client.attach_conversation(target)
+            self.save_binding({
+                **row, "id": operation, "operation_id": args["operation_id"],
+                "sdk_operation_id": operation, "reference": child.reference,
+                "parent_conversation_id": row["id"], "task_id": None,
+            })
+            self.chats[operation] = child
+            return {
+                "conversation_id": operation, "reference": child.reference,
+                **snapshot_evidence(row),
+            }
         if name == "inspect_conversation":
             return await chat.state()
         if name == "read_conversation_events":
@@ -713,6 +894,11 @@ class ExecutionServices:
                 expected_turn_id=args["expected_turn_id"],
                 operation_id=operation,
             )
+        elif name == "queue_conversation_followup":
+            enqueue = getattr(chat, "enqueue_followup", None)
+            if enqueue is None:
+                raise OrchestrationError("unsupported", "Install Conversation Manager with follow-up queue support")
+            result = await enqueue(args["text"], operation_id=operation)
         elif name == "change_conversation_queue":
             result = await chat.connection.update_queue(
                 ref,

@@ -7,11 +7,13 @@ import { delimiter, dirname, resolve } from 'node:path';
 import { WebSocket } from 'ws';
 import { z } from 'zod';
 import { AuthService } from '../auth/auth.service.js';
+import { SuiteWorkflowExecution } from './execution.js';
 
 const requestSchema = z
   .object({
     id: z.string().min(1).max(100),
     op: z.enum([
+      'author',
       'catalogs',
       'validate',
       'references',
@@ -32,7 +34,10 @@ export class WorkflowsGateway
   implements OnGatewayConnection, OnApplicationShutdown
 {
   private readonly clients = new Set<WebSocket>();
-  constructor(@Inject(AuthService) private readonly auth: AuthService) {}
+  constructor(
+    @Inject(AuthService) private readonly auth: AuthService,
+    @Inject(SuiteWorkflowExecution) private readonly execution: SuiteWorkflowExecution,
+  ) {}
   handleConnection(socket: WebSocket, request: IncomingMessage) {
     if (!this.auth.authorizeSocket(socket, request)) return;
     if (this.clients.size >= 8) {
@@ -107,6 +112,10 @@ export class WorkflowsGateway
         return;
       }
       const command = parsed.data;
+      if (this.execution.enabled && (command.op === 'run' || command.op === 'cancel')) {
+        send({ type: 'error', id: command.id, code: 'durable_run_required', message: 'Use the durable workflow job gateway.' });
+        return;
+      }
       if (!ready || !bridge) {
         send({
           type: 'error',
@@ -210,10 +219,11 @@ export class WorkflowsGateway
           const line = buffer.slice(0, end);
           buffer = buffer.slice(end + 1);
           try {
-            const message = JSON.parse(line) as { type: string; id?: string };
+            const message = JSON.parse(line) as { type: string; id?: string; durableRuns?: boolean };
             if (message.type === 'ready') {
               ready = true;
               clearTimeout(startup);
+              if (this.execution.enabled) message.durableRuns = true;
             }
             if (message.id && message.type !== 'run-event') {
               clearTimeout(pending.get(message.id));

@@ -3,19 +3,37 @@ from copy import deepcopy
 import json
 import uuid
 
-from application.services.approvals import Approvals, mcp_tool_approval
+from application.services.approvals import Approvals, NATIVE_APPROVALS, mcp_tool_approval
+
+
+def is_permission_request(request):
+    method = request.get('native_method')
+    return (
+        method in NATIVE_APPROVALS
+        or mcp_tool_approval({'method': method, 'params': (request.get('native') or {}).get('params')})
+        or (request.get('kind') == 'permission' and request.get('response_schema') is None)
+    )
+
+
+def decision_response(request, decision):
+    """Translate a Suite approval decision into the owning adapter's response."""
+    method = request.get('native_method')
+    params = (request.get('native') or {}).get('params') or {}
+    if method == 'item/permissions/requestApproval':
+        permissions = deepcopy(params.get('permissions', {})) if decision in ('accept', 'acceptForSession') else {}
+        return {'native_result': {'permissions': permissions, 'scope': 'turn'}}
+    if mcp_tool_approval({'method': method, 'params': params}):
+        action = 'accept' if decision in ('accept', 'acceptForSession') else decision
+        return {'native_result': {'action': action, 'content': {}} if action == 'accept' else {'action': action}}
+    return {'native_result': {'decision': decision}}
 
 
 def approval_response(request):
     """Accept known permissions. Leave questions for the user."""
-    method = request.get('native_method')
-    params = (request.get('native') or {}).get('params') or {}
-    if method in ('item/commandExecution/requestApproval', 'item/fileChange/requestApproval'):
-        return {'native_result': {'decision': 'accept'}}
-    if method == 'item/permissions/requestApproval':
-        return {'native_result': {'permissions': deepcopy(params.get('permissions', {})), 'scope': 'turn'}}
-    if mcp_tool_approval({'method': method, 'params': params}):
-        return {'native_result': {'action': 'accept', 'content': {}}}
+    if request.get('native_method') in NATIVE_APPROVALS or mcp_tool_approval({
+        'method': request.get('native_method'), 'params': (request.get('native') or {}).get('params'),
+    }):
+        return decision_response(request, 'accept')
     if request.get('kind') == 'permission' and request.get('response_schema') is None:
         for choice in request.get('choices', []):
             identifier = choice.get('option_id') or choice.get('optionId')

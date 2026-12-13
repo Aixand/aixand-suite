@@ -8,12 +8,13 @@ import { dirname, join, resolve, isAbsolute } from 'node:path'
 import { binary, pythonPath, pythonSite, cliDirectory, windows, inside, addUserPath } from './platform.mjs'
 import { readInstallationPlan } from './installation-plan.mjs'
 import { registerUcConnection, ucConnectionStatus } from './uc-connections.mjs'
-import { resolveProductCatalog, productArtifactPath } from './product-selection.mjs'
+import { privateProductPath, resolveProductCatalog, productArtifactPath } from './product-selection.mjs'
 import { compareProductVersions } from './product-feed.mjs'
 
 const sha = value => createHash('sha256').update(value).digest('hex')
 const labels = { undercurrent: 'Undercurrent', runner: 'Runner', carrier: 'Carrier', 'agent-manager': 'Agent Manager', 'conversation-manager': 'Conversation Manager',
-  'mcp-manager': 'MCP Manager', 'prompt-manager': 'Prompt Manager', 'skill-manager': 'Skill Manager', 'orchestration-mcp': 'Orchestration MCP' }
+  'mcp-manager': 'MCP Manager', 'prompt-manager': 'Prompt Manager', 'skill-manager': 'Skill Manager', 'orchestration-mcp': 'Orchestration MCP',
+  conductor: 'Conductor' }
 
 export function processBirth(root, pid) {
   try {
@@ -51,13 +52,17 @@ export function productCatalog(root) {
   const target = { linux: 'linux', darwin: 'macos', win32: 'windows' }[process.platform] + '-' +
     ({ x64: 'x86_64', arm64: 'arm64' }[process.arch]) +
     (process.platform === 'linux' ? '-gnu' : process.platform === 'win32' ? '-msvc' : '')
-  if (value.schema !== 1 || value.target !== target || value.assemblies.length !== 9 ||
+  if (value.schema !== 1 || value.target !== target || !Array.isArray(value.assemblies) ||
       new Set(value.assemblies.map(row => row.id)).size !== value.assemblies.length ||
-      value.assemblies.some(row => !labels[row.id] || row.artifact !== 'artifacts/' + row.id))
+      value.assemblies.some(row => !Object.hasOwn(labels, row.id) || row.artifact !== 'artifacts/' + row.id))
     throw new Error('The product kit does not match this computer.')
-  const required = Object.keys(labels)
+  const required = Object.keys(labels).filter(id => id !== 'conductor')
   if (required.some(id => !value.assemblies.some(row => row.id === id)))
     throw new Error('The product kit is incomplete.')
+  const conductor = value.assemblies.find(row => row.id === 'conductor')
+  if (conductor && (Object.keys(conductor.products || {}).join() !== 'conductor' ||
+      JSON.stringify(conductor.products.conductor.commands) !== '["conductor"]'))
+    throw new Error('Invalid Conductor product inventory.')
   for (const [name, digest] of Object.entries(value.consumer)) {
     if (!/^consumer\/[A-Za-z0-9_.-]+$/.test(name) || sha(readFileSync(join(root, 'products', name))) !== digest)
       throw new Error('Installer engine integrity check failed.')
@@ -125,6 +130,15 @@ export function installedProductTools(root, input, base) {
   const commands = Object.fromEntries(Object.values(receipt?.products || {}).flatMap(entry =>
     Object.keys(entry.product.commands).map(name => [name, join(bin, binary(name))])))
   for (const product of Object.values(readInstallationPlan(base)?.reusedProducts || {})) Object.assign(commands, product.commands)
+  const conductor = status.assemblies.some(row => row.id === 'conductor') ? receipt?.products.conductor : null
+  let conductorRoot
+  if (conductor) {
+    if (typeof conductor.payload !== 'string' || !/^payloads\/conductor\/[a-z0-9][a-z0-9-]*$/.test(conductor.payload))
+      throw new Error('Invalid installed Conductor payload path.')
+    conductorRoot = privateProductPath(status.prefix, join(status.prefix, conductor.payload, 'runtime'))
+  } else if (status.assemblies.some(row => row.id === 'conductor')) {
+    throw new Error('Conductor requires a product-engine installation receipt.')
+  }
   return {
     uc: commands.uc, runner: commands.runner, bridge: commands['uc-python-bridge'],
     carrierPython: receipt?.products.carrier?.python || pythonPath(join(root, 'python')), commands, binDirectory: bin,
@@ -135,7 +149,7 @@ export function installedProductTools(root, input, base) {
     pythonPaths: [pythonSite(join(root, 'python'))], voicePython: pythonPath(join(root, 'voice/python')),
     // SDK workflows retain their existing Suite-owned worker. The independent
     // Runner product has no embedded Suite SDK and remains usable on its own.
-    workflowRunner: join(root, 'bin', binary('runner')), productPrefix: status.prefix,
+    workflowRunner: join(root, 'bin', binary('runner')), productPrefix: status.prefix, conductorRoot,
   }
 }
 

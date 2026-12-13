@@ -5,6 +5,7 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from uuid import uuid4
 
 from orchestration_mcp.backend import LocalBackend
 from orchestration_mcp.executions import ExecutionServices
@@ -33,6 +34,167 @@ class ConversationDelegationTests(unittest.IsolatedAsyncioTestCase):
     asyncTearDown = execution_tests.ConversationGroupsTests.asyncTearDown
     new_backend = execution_tests.ConversationGroupsTests.new_backend
 
+    async def held_assignment(self):
+        launched = await self.backend.execute(
+            "delegate_conversation_task",
+            {
+                "provider": "codex",
+                "environment_id": "fixture-env",
+                "cwd": str(self.root),
+                "instruction": "hold",
+                "operation_id": str(uuid4()),
+            },
+            "assign-hold",
+        )
+        self.assertEqual(launched["status"], "completed", launched)
+        row = launched["result"]
+        owner = self.backend.executions.task_services()
+        return row, ReportBackend(
+            owner.reports.path(row["task_id"], row["attempt_id"], "submit.json")
+        )
+
+    async def test_monitor_reads_the_current_binding_after_concurrent_startup(self):
+        first, _ = await self.held_assignment()
+        second, _ = await self.held_assignment()
+        owner = self.backend.executions.task_services()
+        await owner.close()
+        owner.save({**second, "turn_id": None, "status": "created"})
+        owner.starting.add(second["task_id"])
+        observed = asyncio.get_running_loop().create_future()
+
+        async def inspect_with_startup(row):
+            if (
+                row["task_id"] == first["task_id"]
+                and second["task_id"] in owner.starting
+            ):
+                owner.save(second)
+                owner.starting.discard(second["task_id"])
+            if row["task_id"] == second["task_id"] and not observed.done():
+                observed.set_result(row["turn_id"])
+            return row
+
+        with patch.object(owner, "inspect", side_effect=inspect_with_startup):
+            owner.closing = False
+            owner.start()
+            self.assertEqual(
+                await asyncio.wait_for(observed, timeout=5), second["turn_id"]
+            )
+            await owner.close()
+
+    async def test_conversation_cancellation_intent_survives_interruption_and_rejects_late_report(
+        self,
+    ):
+        row, reporter = await self.held_assignment()
+        args = {
+            field: row[field]
+            for field in ("task_id", "attempt_id", "execution_id", "turn_id")
+        }
+        args["operation_id"] = "cancel-exact"
+        owner = self.backend.executions.task_services()
+        execute = self.backend.executions.execute
+
+        with self.assertRaises(OrchestrationError) as wrong_target:
+            await self.backend.execute(
+                "cancel_delegated_task", {**args, "turn_id": str(uuid4())}, "fixture"
+            )
+        self.assertEqual(wrong_target.exception.code, "conflict")
+        self.assertFalse(owner.get(row["task_id"]).get("cancellation_requested", False))
+
+        async def interrupt_before_dispatch(name, payload, **options):
+            if name == "cancel_conversation_turn":
+                intent = owner.get(row["task_id"])
+                self.assertTrue(intent["cancellation_requested"])
+                self.assertEqual(
+                    intent["cancellation_operation"], payload["operation_id"]
+                )
+                self.assertEqual(payload["turn_id"], row["turn_id"])
+                raise asyncio.CancelledError
+            return await execute(name, payload, **options)
+
+        with patch.object(
+            self.backend.executions, "execute", side_effect=interrupt_before_dispatch
+        ):
+            with self.assertRaises(asyncio.CancelledError):
+                await self.backend.execute("cancel_delegated_task", args, "fixture")
+        late = await reporter.execute(
+            "submit_task_result",
+            {
+                "outcome": "completed",
+                "report": "Published after cancellation",
+                "operation_id": "late",
+            },
+            "fixture",
+        )
+        await self.backend.close()
+        self.backend = self.new_backend()
+        previous = await self.backend.execute(
+            "inspect_execution_operation",
+            {"operation_id": args["operation_id"]},
+            "fixture",
+        )
+        self.assertEqual(previous["operation"]["status"], "uncertain")
+        self.assertTrue(previous["sdk_evidence"]["task"]["cancellation_requested"])
+        retried = await self.backend.execute("cancel_delegated_task", args, "fixture")
+        self.assertEqual(retried["status"], "completed", retried)
+        async with asyncio.timeout(5):
+            while True:
+                current = await self.backend.execute(
+                    "get_delegated_task", {"task_id": row["task_id"]}, "fixture"
+                )
+                if current["status"] == "cancelled":
+                    break
+                await asyncio.sleep(0.03)
+        self.assertEqual(current["execution_outcome"], "cancelled")
+        self.assertIsNone(current["result"])
+        reports = self.backend.executions.task_services().reports
+        self.assertEqual(
+            reports.db.execute(
+                "SELECT disposition FROM task_report_receipts WHERE message_id=?",
+                (late["carrier_message_id"],),
+            ).fetchone(),
+            ("rejected",),
+        )
+
+    async def test_conversation_cancellation_preserves_the_winning_report(self):
+        row, reporter = await self.held_assignment()
+        published = await reporter.execute(
+            "submit_task_result",
+            {
+                "outcome": "completed",
+                "report": "Finished report",
+                "operation_id": "report",
+            },
+            "fixture",
+        )
+        calls = self.backend.executions.execute
+        with patch.object(self.backend.executions, "execute", wraps=calls) as owner:
+            receipt = await self.backend.execute(
+                "cancel_delegated_task",
+                {
+                    **{
+                        field: row[field]
+                        for field in (
+                            "task_id",
+                            "attempt_id",
+                            "execution_id",
+                            "turn_id",
+                        )
+                    },
+                    "operation_id": "report-wins",
+                },
+                "fixture",
+            )
+        self.assertEqual(receipt["status"], "completed", receipt)
+        self.assertEqual(
+            receipt["result"]["carrier_receipt"]["message_id"],
+            published["carrier_message_id"],
+        )
+        self.assertEqual(receipt["result"]["result"]["report"], "Finished report")
+        self.assertFalse(receipt["result"].get("cancellation_requested", False))
+        self.assertNotIn(
+            "cancel_conversation_turn", [call.args[0] for call in owner.call_args_list]
+        )
+
     async def test_completed_turn_and_json_final_text_do_not_complete_a_task(self):
         operation = await self.backend.execute('delegate_conversation_task', {
             'provider': 'codex', 'environment_id': 'fixture-env', 'cwd': str(self.root),
@@ -48,6 +210,34 @@ class ConversationDelegationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row['status'], 'awaiting_report')
         self.assertIsNone(row['result'])
         self.assertEqual(len(self.launches), 1)
+
+    async def test_adoption_binding_keeps_the_report_owner_and_requires_the_exact_send(self):
+        original = await self.backend.execute(
+            "delegate_conversation_task",
+            {
+                "provider": "codex", "environment_id": "fixture-env", "cwd": str(self.root),
+                "instruction": "hold", "operation_id": "original-delegation",
+            },
+            "fixture",
+        )
+        task = original["result"]
+        owner = self.backend.executions
+        args = {"source_operation_id": "original-delegation", "task_id": task["task_id"],
+                "attempt_id": task["attempt_id"]}
+        with patch.object(owner.task_services().reports, "reconcile", side_effect=AssertionError("adoption read Carrier")):
+            proof = await self.backend.execute("inspect_delegated_task_binding", args, "fixture")
+        self.assertEqual(proof, {
+            "schema": "orchestration-mcp/delegated-conversation-binding-1",
+            **args, "conversation_id": task["execution_id"], "turn_id": task["turn_id"],
+            "cwd": str(self.root),
+        })
+        send = await owner.execute("inspect_execution_operation", {"operation_id": task["send_operation"]})
+        operation = send["operation"]
+        operation["result"]["result"]["turn_id"] = str(uuid4())
+        owner.finish(operation)
+        with self.assertRaises(OrchestrationError) as stale:
+            await self.backend.execute("inspect_delegated_task_binding", args, "fixture")
+        self.assertEqual(stale.exception.code, "assignment_not_ready")
 
     async def test_exact_turn_report_and_delegation_survive_host_restart(self):
         args = {

@@ -98,8 +98,11 @@ def prepare(runtime, products, output, edition="distributed", role="desktop"):
     required = {"undercurrent", "runner", "carrier", "agent-manager", "conversation-manager",
                 "mcp-manager", "prompt-manager", "skill-manager", "orchestration-mcp"}
     assemblies = catalog.get("assemblies", [])
-    if len(assemblies) != len(required) or {item.get("id") for item in assemblies} != required:
-        raise ValueError("Expected the current nine-component product kit")
+    ids = {item.get("id") for item in assemblies}
+    if len(assemblies) != len(ids) or not required <= ids <= required | {"conductor"}:
+        raise ValueError("Expected the Suite product kit with optional Conductor")
+    if "conductor" in ids and (runtime / "conductor").exists():
+        raise ValueError("Choose the installed Conductor product or the embedded development runtime")
     version = json.loads((ROOT / ("apps/server/package.json" if role == "server" else "apps/desktop/package.json")).read_text())["version"]
     # Each assembly retains its own qualified release identity. Application
     # version equality does not establish product compatibility.

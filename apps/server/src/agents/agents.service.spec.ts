@@ -12,11 +12,11 @@ describe('Agent bridge startup', () => {
     const fixture = resolve(root, 'source.py');
     writeFileSync(fixture, `import json, sys
 print(json.dumps({'type':'ready'}), flush=True)
-request = json.loads(sys.stdin.readline())
-print(json.dumps({'type':'command-source-request','id':'source','operation':'carrier-observations','args':{'mailbox':'user'}}), flush=True)
-response = json.loads(sys.stdin.readline())
-print(json.dumps({'type':'result','id':request['id'],'result':response['args']}), flush=True)
-for line in sys.stdin: pass
+for line in sys.stdin:
+    request = json.loads(line)
+    print(json.dumps({'type':'command-source-request','id':'source','operation':'carrier-observations','args':{'mailbox':'user'}}), flush=True)
+    response = json.loads(sys.stdin.readline())
+    print(json.dumps({'type':'result','id':request['id'],'result':response['args']}), flush=True)
 `);
     vi.stubEnv('AGENTS_BRIDGE_PATH', fixture);
     const service = new AgentsService();
@@ -28,6 +28,9 @@ for line in sys.stdin: pass
       const result = await service.request({ id: crypto.randomUUID(), op: 'command-list', args: {} });
       expect(result).toMatchObject({ type: 'result', result: { id: 'source', result: { cursor: 1 } } });
       expect(source).toHaveBeenCalledWith('carrier-observations', { mailbox: 'user' });
+      source.mockRejectedValueOnce(Object.assign(new Error('The mailbox dataset changed.'), { code: 'stale_reference' }));
+      const stale = await service.request({ id: crypto.randomUUID(), op: 'command-list', args: {} });
+      expect(stale).toMatchObject({ type: 'result', result: { id: 'source', error: 'The mailbox dataset changed.', code: 'stale_reference' } });
       expect(messages).toEqual([]);
     } finally {
       unsubscribe();

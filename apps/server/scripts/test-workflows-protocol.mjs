@@ -8,7 +8,7 @@ import { initializeAuthDatabase, AuthStore, tokenHash } from '../dist/auth/store
 import { hashPassword } from '../dist/auth/password.js';
 import { createServer } from 'node:net';
 import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import WebSocket from 'ws';
 
@@ -91,12 +91,85 @@ try {
   });
   const catalog = await request('catalogs', {});
   assert.ok(catalog.result.catalogs.some((entry) => entry.package.id === 'aixand'));
+  const schema = 'aixand.workflow-authoring/v1';
+  const author = async (operation) => {
+    const message = await request('author', { schema, operation });
+    assert.equal(message.type, 'result');
+    assert.equal(message.result.schema, schema);
+    assert.equal(message.result.status, 'ok');
+    return message.result.result;
+  };
+  assert.deepEqual((await author({ op: 'catalogs' })).catalogs, catalog.result.catalogs);
+  for (const variant of ['hand', 'python', 'branch', 'branch-python']) {
+    const legacy = await request('example', { variant });
+    const document = (await author({ op: 'example', variant })).document;
+    assert.deepEqual(document, legacy.result.document);
+    const fixture = JSON.stringify(document);
+    const validated = await author({ op: 'validate', source: fixture });
+    assert.equal(validated.valid, true);
+    assert.deepEqual(validated, (await request('validate', { source: fixture })).result);
+  }
+  const branch = await readFile(resolve(ir, 'examples/branching/workflow.json'), 'utf8');
+  const position = { source: branch, expected: { kind: 'boolean' }, before: 1, sequence: '/body/steps/1/then' };
+  const references = await author({ op: 'references', ...position });
+  assert.deepEqual(references, (await request('references', position)).result);
+  assert.deepEqual(references.map((entry) => entry.label), ['verify_1.result.passed', 'verify_2.result.passed']);
+  const compiled = await author({ op: 'compile', language: 'python', filename: 'example.py',
+    source: await readFile(resolve(ir, 'examples/branching/workflow.py'), 'utf8') });
+  assert.deepEqual(compiled.document, (await author({ op: 'example', variant: 'branch-python' })).document);
+  assert.equal(compiled.source_map['/body/steps/1/then/steps/0'].file, 'example.py');
+  const unsupported = await request('author', { schema: 'aixand.workflow-authoring/v2', operation: { op: 'catalogs' } });
+  assert.equal(unsupported.result.error.code, 'request');
   const source = await readFile(resolve(ir, 'examples/verifier.json'), 'utf8');
   const inputs = JSON.parse(await readFile(resolve(ir, 'examples/verifier-inputs.json'), 'utf8'));
   const result = await request('run', { source, inputs });
   assert.equal(result.type, 'run-result');
   assert.equal(result.outputs.result.passed, true);
-  console.log('PASS: authenticated gateway, Aixand catalog, canonical validation and real Rust workflow execution.');
+
+  if (process.env.AIXAND_TEST_WORKFLOW_AUTHORING_SDK) {
+    const sdk = await import(pathToFileURL(resolve(process.env.AIXAND_TEST_WORKFLOW_AUTHORING_SDK)).href);
+    const editor = await import(new URL('../../web/src/workflows/ir.ts', import.meta.url));
+    const client = new sdk.WorkflowAuthoring(async (envelope) => (await request('author', envelope)).result);
+    const verifier = sdk.findOperation(await client.catalogs(), { id: 'verifier.verify', version: '1.0.0' });
+    assert.ok(verifier);
+
+    const workflowInputs = { body: { type: { kind: 'string' } } };
+    const base = { ...editor.emptyWorkflow(), name: 'verify_review', inputs: workflowInputs };
+    const editorDraft = editor.addOperation(base, verifier);
+    const editorStep = editorDraft.body.steps[0];
+    editorStep.inputs.document = { kind: 'object', fields: {
+      title: { kind: 'literal', value: 'Review' },
+      body: { kind: 'ref', source: 'input', name: 'body' },
+      labels: { kind: 'array', items: [] },
+    } };
+    editorDraft.outputs.passed = {
+      type: { kind: 'boolean' },
+      value: { kind: 'ref', source: 'step', step: editorStep.id, output: 'result', path: ['passed'] },
+    };
+    const editorExport = (await request('validate', { source: JSON.stringify(editorDraft) })).result;
+    assert.equal(editorExport.valid, true);
+
+    const input = sdk.inputReferences(workflowInputs);
+    const invoke = sdk.invoke(editorStep.id, verifier, { document: sdk.expression.object({
+      title: sdk.expression.literal('Review'), body: input('body'), labels: sdk.expression.array(),
+    }) });
+    const sdkExport = await client.exportWorkflow({
+      ir_version: '0.1', name: 'verify_review', inputs: workflowInputs, body: sdk.sequence(invoke.step),
+      outputs: { passed: { type: { kind: 'boolean' }, value: invoke.output('result', 'passed') } },
+    });
+    assert.equal(sdkExport.valid, true);
+    assert.equal(sdkExport.canonical, editorExport.canonical);
+    const imported = await client.importWorkflow(editorExport.canonical);
+    assert.deepEqual(imported.validation.document, editorDraft);
+
+    for (const exportResult of [editorExport, sdkExport]) {
+      const executed = await request('run', { source: exportResult.canonical, inputs: { body: 'workflow review' } });
+      assert.equal(executed.type, 'run-result');
+      assert.deepEqual(executed.outputs, { passed: true });
+    }
+    console.log('PASS: SDK and Suite editor produce and execute the same canonical definition.');
+  }
+  console.log('PASS: authenticated gateway, editor compatibility, versioned authoring, and real Rust workflow execution.');
 } finally {
   socket?.close();
   if (child.exitCode === null) {

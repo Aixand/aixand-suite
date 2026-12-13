@@ -157,9 +157,11 @@ if __name__ == "__main__":
     parser.add_argument("--inspect", action="store_true")
     args = parser.parse_args()
     binary = args.payload / "bin" / ("runner.exe" if os.name == "nt" else "runner")
-    with tempfile.TemporaryDirectory(
-        prefix="rv-", dir=None if os.name == "nt" else "/tmp"
-    ) as temporary:
+    # Keep temporary Unix socket paths within the macOS and Linux limits.
+    scratch = Path(tempfile.gettempdir())
+    if os.name != "nt" and len(os.fsencode(scratch / "rv-XXXXXXXX/runner.sock")) >= 104:
+        scratch = Path("/tmp")
+    with tempfile.TemporaryDirectory(prefix="rv-", dir=scratch) as temporary:
         print(
             json.dumps(
                 exercise(

@@ -11,7 +11,7 @@ import { usePendingMessages } from './usePendingMessages'
 import './Home.css'
 import { useDismissedRequests } from './dismissed'
 import { ScrollRegion } from '../../components/ScrollRegion'
-import { supervisionChat, supervisionRoute } from '../../command/supervision'
+import { projectSupervision, supervisionChat, supervisionLabel, supervisionRoute } from '../../command/supervision'
 import type { Project } from '../../projects/model'
 import { NewProject } from '../../projects/NewProject'
 import { ProjectFilesPane } from '../../projects/ProjectFilesPane'
@@ -21,7 +21,7 @@ import { HomeWorkspace, type WorkspaceTab } from './HomeWorkspace'
 import { HomeDetails, HomeSheet } from './HomeDetails'
 import { HomeTerminalLauncher, HomeWorkflowLauncher, HomeWorkflowPicker } from './HomeLaunchers'
 
-type Panel = { kind: 'work'; row: HomeWork } | { kind: 'files'; project: Project } |
+type Panel = { kind: 'work'; row: HomeWork } | { kind: 'files' | 'supervision'; project: Project } |
   { kind: 'workflows' } | { kind: 'workflow'; workflow: SavedWorkflow } | { kind: 'terminal' }
 
 const icons: Record<HomeWork['kind'], IconName> = {
@@ -63,6 +63,7 @@ export function Home({ workspace: w, workflows, navigate, onSearch }: {
   const [workspaceQuery, setWorkspaceQuery] = useState('')
   const [projectBrowse, setProjectBrowse] = useState(0)
   const [panel, setPanel] = useState<Panel | null>(null)
+  const projectMonitors = panel?.kind === 'supervision' ? projectSupervision(w.command.monitors, panel.project.id) : []
   const [newProjectOpen, setNewProjectOpen] = useState(false)
   const heading = useRef<HTMLHeadingElement>(null)
   const focusedRequest = useRef<string | null>(null)
@@ -276,6 +277,7 @@ export function Home({ workspace: w, workflows, navigate, onSearch }: {
 
     <HomeWorkspace workspace={w} workflows={workflows} items={work.items} tab={tab} onTabChange={setTab} query={workspaceQuery} onQueryChange={setWorkspaceQuery}
       onNewProject={() => setNewProjectOpen(true)} onProjectChat={projectChat} onProjectFiles={project => setPanel({ kind: 'files', project })}
+      onProjectSupervision={project => setPanel({ kind: 'supervision', project })}
       onRunWorkflow={workflow => setPanel({ kind: 'workflow', workflow })} onOpen={row => setPanel({ kind: 'work', row })} navigate={navigate} />
     <NewProject open={newProjectOpen} onOpenChange={setNewProjectOpen} disabled={!agentOnline} create={w.projects.create}
       onCreated={project => { const composer = w.chatComposers.getDraft(); composer.draft.set({ ...composer.draft.getSnapshot(), project: project.name }); browseProjects() }} />
@@ -283,6 +285,14 @@ export function Home({ workspace: w, workflows, navigate, onSearch }: {
       onClose={() => setPanel(null)} onAcknowledged={pending.retry} openInbox={openInbox} />}
     {panel?.kind === 'files' && <HomeSheet title={panel.project.name} description="Project files" onClose={() => setPanel(null)}>
       <div className="home-project-files"><ProjectFilesPane project={panel.project} agents={w.agents} /></div>
+    </HomeSheet>}
+    {panel?.kind === 'supervision' && <HomeSheet title={panel.project.name} description="Project supervision" onClose={() => setPanel(null)}>
+      {projectMonitors.map(monitor => <article key={monitor.id} className="home-workspace-card">
+        <h3><Link href={`#/chat/supervision/${monitor.id}`}>{monitor.title}</Link></h3>
+        <Badge tone={monitor.state === 'needs_input' ? 'warning' : 'neutral'}>{supervisionLabel(monitor)}</Badge>
+        {monitor.progress && <p>{monitor.progress}</p>}
+      </article>)}
+      {!projectMonitors.length && <p role="status">No monitors are linked to this project.</p>}
     </HomeSheet>}
     {panel?.kind === 'terminal' && <HomeTerminalLauncher terminals={terminals} navigate={navigate} onClose={() => setPanel(null)} />}
     {panel?.kind === 'workflows' && <HomeWorkflowPicker workflows={workflows} navigate={navigate} onClose={() => setPanel(null)} onSelect={workflow => setPanel({ kind: 'workflow', workflow })} />}

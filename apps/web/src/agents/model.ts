@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AgentsConnection } from './client'
+import { nativeClient } from '../auth/transport'
 import { useConnectionRecovery } from '../auth/useConnectionRecovery'
 import type { AgentJob, Budget, Catalog, Provider, Sessions } from './client'
 import { reportRecovery } from '../recovery/events'
+
+// A selected Server can take longer than the browser's seven-second retry window to restart.
+const connectionRetryLimit = nativeClient ? 5 : 3
 
 export function useAgents() {
   const [status, setStatus] = useState<'offline' | 'connecting' | 'connected'>(
@@ -22,7 +26,7 @@ export function useAgents() {
   const connection = useRef<AgentsConnection | null>(null)
   const readyConnection = useRef<AgentsConnection | null>(null)
   const connectionWaiters = useRef(new Set<{ resolve: () => void; reject: (error: Error) => void }>())
-  const recovery = useConnectionRecovery(connect, true, 3)
+  const recovery = useConnectionRecovery(connect, true, connectionRetryLimit)
   const listeners = useRef(new Set<(message: unknown) => void>())
   const subscribe = useCallback((listener: (message: unknown) => void) => {
     listeners.current.add(listener)
@@ -261,7 +265,7 @@ export function useAgents() {
   }, [status, operations])
   return {
     status,
-    capabilities: readyConnection.current?.capabilities ?? { backgroundActivity: false },
+    capabilities: readyConnection.current?.capabilities ?? { backgroundActivity: false, delegatedApprovals: false },
     catalog,
     sessions,
     operations,
@@ -274,7 +278,7 @@ export function useAgents() {
     error,
     updated,
     connect: recovery.reconnect, ensureConnected,
-    connectionRecovery: { attempt: recovery.attempt, exhausted: recovery.exhausted },
+    connectionRecovery: { attempt: recovery.attempt, exhausted: recovery.exhausted, maxAttempts: connectionRetryLimit },
     disconnect,
     refresh,
     refreshSessions,

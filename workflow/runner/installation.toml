@@ -3,7 +3,7 @@ profile = "workspace"
 
 [workspace]
 name = "runner"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 default-product = "runner"
 targets = ["linux-x86_64-gnu", "linux-arm64-gnu", "macos-x86_64", "macos-arm64", "windows-x86_64-msvc"]
 

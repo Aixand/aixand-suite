@@ -15,6 +15,14 @@ struct Args {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Answer a versioned workflow authoring request from a JSON file.
+    #[cfg(feature = "frontend")]
+    Author {
+        file: PathBuf,
+        /// Select trusted catalogs in place of the bundled catalogs.
+        #[arg(long)]
+        catalog: Vec<PathBuf>,
+    },
     /// Lower restricted Python operations and if/elif/else without executing source.
     #[cfg(feature = "frontend")]
     LowerPython {
@@ -69,6 +77,8 @@ enum SchemaKind {
     Workflow,
     Catalog,
     Shared,
+    #[cfg(feature = "frontend")]
+    Authoring,
 }
 #[derive(Clone, ValueEnum)]
 enum PackageKind {
@@ -93,6 +103,24 @@ fn catalogs(paths: Vec<PathBuf>) -> Result<CatalogRegistry, Failure> {
 
 async fn execute(args: Args) -> Result<(), Failure> {
     match args.command {
+        #[cfg(feature = "frontend")]
+        Command::Author { file, catalog } => {
+            let request = parse_json(&read(&file)?)?;
+            let authoring = if catalog.is_empty() {
+                aixand_ir_authoring::Authoring::bundled()?
+            } else {
+                let selected = catalog
+                    .iter()
+                    .map(|path| Ok(parse_catalog(&read(path)?)?))
+                    .collect::<Result<Vec<_>, Failure>>()?;
+                aixand_ir_authoring::Authoring::new(selected)?
+            };
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&authoring.respond_json(request))
+                    .map_err(|e| Failure::new("json", e.to_string()))?
+            );
+        }
         #[cfg(feature = "frontend")]
         Command::LowerPython {
             file,
@@ -144,6 +172,8 @@ async fn execute(args: Args) -> Result<(), Failure> {
                 SchemaKind::Catalog => CATALOG_SCHEMA,
                 SchemaKind::Shared if ir_version == "0.2" => SHARED_V02_SCHEMA,
                 SchemaKind::Shared => SHARED_SCHEMA,
+                #[cfg(feature = "frontend")]
+                SchemaKind::Authoring => aixand_ir_authoring::AUTHORING_V1_SCHEMA,
             }
         ),
         Command::Catalog { package } => print!(

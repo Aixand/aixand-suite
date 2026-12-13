@@ -1,7 +1,7 @@
 use aixand_ir::{OperationIdentity, ValidationError};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Serialize, thiserror::Error)]
+#[derive(Clone, Debug, Serialize, Deserialize, thiserror::Error)]
 #[error("{code}: {message}")]
 pub struct Failure {
     pub code: String,
@@ -12,7 +12,7 @@ pub struct Failure {
     pub invocation_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub operation: Option<Box<OperationIdentity>>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cleanup_errors: Vec<Failure>,
 }
 

@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto'
 import { mkdtemp, mkdir, writeFile, readFile, copyFile, rm, readdir, realpath, symlink } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { recoverDestination, removeApplicationLeftovers, prepareDestination } from './server-installer.mjs'
 import { startupPlan } from './server-startup.mjs'
@@ -18,7 +18,7 @@ test('installer can purge tool data when the application has already been remove
   try {
     const root = join(temporary, 'helper'), home = join(temporary, 'home'), base = join(home, 'workspace'), application = join(home, 'absent-application')
     await mkdir(join(root, 'server'), { recursive: true })
-    for (const name of ['activation.mjs', 'component-updates.mjs', 'component-update-worker.mjs', 'component-launcher.mjs', 'updates.mjs', 'runtime.mjs', 'package-model.mjs', 'setup.mjs', 'products.mjs', 'product-selection.mjs', 'product-feed.mjs', 'uc-connections.mjs', 'installation-plan.mjs', 'component-inventory.mjs', 'terminal-ui.mjs', 'cleanup.mjs', 'server-cli.mjs', 'server-installer.mjs', 'server-startup.mjs', 'platform.mjs'])
+    for (const name of ['activation.mjs', 'component-updates.mjs', 'component-update-worker.mjs', 'component-launcher.mjs', 'updates.mjs', 'runtime.mjs', 'package-model.mjs', 'setup.mjs', 'products.mjs', 'product-selection.mjs', 'product-feed.mjs', 'uc-connections.mjs', 'installation-plan.mjs', 'component-inventory.mjs', 'terminal-ui.mjs', 'cleanup.mjs', 'server-automation.mjs', 'server-cli.mjs', 'server-installer.mjs', 'server-startup.mjs', 'platform.mjs'])
       await copyFile(new URL(name, import.meta.url), join(root, name))
     const pythonHome = (await execute('python3', ['-I', '-c', 'import sys; print(sys.base_prefix)'])).stdout.trim()
     await symlink(pythonHome, join(root, 'python'), 'dir')
@@ -59,7 +59,7 @@ test('real console application install, checksum refusal, repair and removal pre
   await mkdir(join(root, 'bin'), { recursive: true }); await mkdir(join(root, 'node/bin'), { recursive: true })
   await mkdir(join(root, 'products/consumer'), { recursive: true }); await mkdir(workspace, { recursive: true })
   await writeFile(join(workspace, 'personal-history'), 'must survive')
-  const files = ['activation.mjs', 'package-model.mjs', 'platform.mjs', 'component-updates.mjs', 'component-update-worker.mjs', 'component-launcher.mjs', 'updates.mjs', 'runtime.mjs', 'setup.mjs', 'products.mjs', 'product-selection.mjs', 'product-feed.mjs', 'uc-connections.mjs', 'installation-plan.mjs', 'component-inventory.mjs', 'terminal-ui.mjs', 'cleanup.mjs', 'server-cli.mjs', 'server-installer.mjs', 'server-startup.mjs']
+  const files = ['activation.mjs', 'package-model.mjs', 'platform.mjs', 'component-updates.mjs', 'component-update-worker.mjs', 'component-launcher.mjs', 'updates.mjs', 'runtime.mjs', 'setup.mjs', 'products.mjs', 'product-selection.mjs', 'product-feed.mjs', 'uc-connections.mjs', 'installation-plan.mjs', 'component-inventory.mjs', 'terminal-ui.mjs', 'cleanup.mjs', 'server-automation.mjs', 'server-cli.mjs', 'server-installer.mjs', 'server-startup.mjs']
   for (const name of files) await copyFile(new URL(name, import.meta.url), join(root, name))
   await copyFile(process.execPath, join(root, 'node/bin/node')); files.push('node/bin/node')
   const consumer = '# no product operations in this application-payload fixture\n'
@@ -93,7 +93,30 @@ else { const options={yes:true,skipSetup:true,...(process.argv[2].startsWith('fr
     await execute(join(target, 'bin/aixand-server'), ['configure', '--yes', '--port', '18753', '--carrier-port', '18765'], { env, timeout: 10_000 })
     assert.equal(JSON.parse(await readFile(join(target, 'server-installation.json'), 'utf8')).port, 18753)
     await writeFile(join(target, 'runtime/fixture-data'), 'damaged installed software')
-    await execute(process.execPath, [helper, 'repair', target], { env, timeout: 30_000 })
+    const repair = (overrides = {}) => execute(process.execPath, [helper, 'repair', target], {
+      env: { ...env, ...overrides }, timeout: 30_000,
+    })
+    if (process.platform === 'linux') {
+      const plan = startupPlan({ root: join(target, 'runtime'), base: workspace, env: { HOME: home } }, 'linux')
+      await mkdir(dirname(plan.file), { recursive: true })
+      await writeFile(plan.file, plan.content.replace('KillMode=mixed\n', ''), { mode: 0o600 })
+      const tools = join(temporary, 'tools')
+      const calls = join(temporary, 'systemctl.log')
+      await mkdir(tools)
+      await writeFile(join(tools, 'systemctl'), '#!/bin/sh\nprintf "%s\\n" "$*" >> "$AIXAND_FIXTURE_CALLS"\n', { mode: 0o700 })
+      const serviceEnv = { PATH: tools, AIXAND_FIXTURE_CALLS: calls }
+      await repair(serviceEnv)
+      assert.equal(await readFile(plan.file, 'utf8'), plan.content)
+      assert.equal(await readFile(calls, 'utf8'), '--user daemon-reload\n')
+      const customized = plan.content.replace('KillMode=mixed', 'KillMode=control-group')
+      await writeFile(plan.file, customized)
+      await repair(serviceEnv)
+      assert.equal(await readFile(plan.file, 'utf8'), customized)
+      assert.equal(await readFile(calls, 'utf8'), '--user daemon-reload\n')
+      await rm(plan.file)
+    } else {
+      await repair()
+    }
     assert.equal(await readFile(join(target, 'runtime/fixture-data'), 'utf8'), 'qualified payload')
     assert.equal(await readFile(join(workspace, 'personal-history'), 'utf8'), 'must survive')
     await writeFile(join(root, 'fixture-data'), 'damaged installer source')
@@ -124,6 +147,7 @@ test('startup registrations are instance-specific, quote paths, and never reques
   const config = { root: '/applications/server space/%literal', base: '/home/example/workspace', env: { HOME: '/home/example' }, input: {} }
   const linux = startupPlan(config, 'linux'), mac = startupPlan(config, 'darwin'), windows = startupPlan(config, 'win32')
   assert.match(linux.content, /ExecStart=".*server space\/%%literal/)
+  assert.match(linux.content, /^KillMode=mixed$/m)
   assert.doesNotMatch(linux.content, /User=root|After=default.target/)
   assert.match(mac.content, /Launch|ProgramArguments/)
   assert.match(windows.taskArguments, /-WindowStyle Hidden -EncodedCommand /)

@@ -352,7 +352,8 @@ async function serve({ dryRun = false, production = false, serverOnly = false, r
   // overrides; launch-service loads the application's .env inside the child.
   const overrides = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     !['AIXAND_DEV_AGENT_RECEIPT', 'AIXAND_DEV_RUNNER_RECEIPT', 'AIXAND_DEV_RUNNER_PYTHON_VERSION', 'AIXAND_DEV_RUNNER_BINARY_REVISION'].includes(key) &&
-    /^(AGENTS?_|AGENT_MANAGER_|UNDERCURRENT_|WORKFLOW_|RUNNER_|SUITE_|CARRIER_|VOX_|AIXAND_|PROMPT_|PROMPTS_|SKILL_|SKILLS_|MCP_|MCPS_|SERVER_MANAGER_|SERVERS_|RESOURCE_|XDG_|TERMINAL_|HF_)/.test(key)))
+    (['CONDUCTOR_STATE_DIR', 'CONDUCTOR_MANAGER_DESCRIPTOR'].includes(key) ||
+      /^(AGENTS?_|AGENT_MANAGER_|UNDERCURRENT_|WORKFLOW_|RUNNER_|SUITE_|CARRIER_|VOX_|AIXAND_|PROMPT_|PROMPTS_|SKILL_|SKILLS_|MCP_|MCPS_|SERVER_MANAGER_|SERVERS_|RESOURCE_|XDG_|TERMINAL_|HF_)/.test(key))))
   for (const [key, value] of Object.entries(overrides)) {
     if (credentialLike(key, value)) fail(`Exported ${key} cannot be persisted as a uc launch variable. Put it in apps/server/.env so the service can load it after launch.`)
   }

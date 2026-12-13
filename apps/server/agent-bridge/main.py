@@ -234,6 +234,10 @@ class Adapter:
             self.active_requests -= 1
 
     async def _execute(self, op, args, *, request_id=None):
+        if op == 'conductor-conversation':
+            from application.services.conductor_conversation import execute
+            chats = self.chat_store()
+            return await execute(chats.projects, args, chats.remote_store() if args.get('remote') else None)
         if (args.get('provider') is not None and args['provider'] not in SUPPORTED_PROVIDERS
                 or op == 'claude-accounts' or op.startswith('claude-account-')):
             raise ConversationError('unsupported', 'This provider or account operation is unavailable in Aixand Suite')
@@ -251,7 +255,7 @@ class Adapter:
                 raise ConversationError('unsupported', 'This conversation has no active captured Suite tool context')
             await chats.tools.ensure(record)
             return chats.tools.descriptor(chats.tools.context(record['id'])) if op == 'suite-mcp-context' else chats.tools.inventory(record['id'])
-        if op in {'suite-resource-presets', 'workspace-reset'} or op.startswith('command-'):
+        if op in {'suite-resource-presets', 'workspace-reset'}:
             raise ConversationError('unsupported', 'Unsupported application feature: ' + op)
 
         if op.startswith('command-'):
@@ -480,6 +484,11 @@ async def main():
             if len(line) > MAX_LINE or not line.endswith(b"\n"):
                 break
             command = json.loads(line)
+            if command.get("op") == "command-source-response":
+                source = command.get("args")
+                if adapter.chats is not None and isinstance(source, dict) and isinstance(source.get("id"), str):
+                    adapter.chats.supervision.source_response(source)
+                continue
             if len(tasks) >= 32:
                 emit({"type": "error", "id": command["id"], "code": "busy", "message": "Agent bridge is busy."})
                 continue

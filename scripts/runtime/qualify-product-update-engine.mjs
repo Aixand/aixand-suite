@@ -6,17 +6,19 @@ import { constants, createReadStream, existsSync } from 'node:fs'
 import { cp, mkdir, readFile, writeFile, mkdtemp, rm, stat, realpath } from 'node:fs/promises'
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { parseArgs, promisify } from 'node:util'
-import { execFile } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Readable } from 'node:stream'
 import { createServer } from 'node:net'
+import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 import { installProducts, installedProductTools, productStatus, productLocation, removePrivateProducts, removeSharedProducts } from './products.mjs'
 import { saveInstallationPlan } from './installation-plan.mjs'
 import { productObjectPath, productSelectionPath } from './product-selection.mjs'
 import { productDefinitions } from './product-feed.mjs'
 import { runProductUpdateWorker } from './product-update-worker.mjs'
+import { automationCommand } from './server-automation.mjs'
 
 const execute = promisify(execFile), own = dirname(fileURLToPath(import.meta.url))
 const hash = bytes => createHash('sha256').update(bytes).digest('hex')
@@ -99,7 +101,7 @@ asyncio.run(asyncio.wait_for(exercise(), timeout=45))
 
 export async function qualifyProductEngine(options) {
   const id = options.product ?? 'runner'
-  assert.ok(['runner', 'carrier', 'agent-manager', 'conversation-manager'].includes(id),
+  assert.ok(['runner', 'carrier', 'agent-manager', 'conversation-manager', 'conductor'].includes(id),
     'No integrated qualification probe is defined for this product')
   const selection = productDefinitions[id].product
   const nativeModes = ['native-feed', 'hosted-feed', 'local-native'].filter(mode => options[mode])
@@ -108,6 +110,7 @@ export async function qualifyProductEngine(options) {
   assert.ok(nativeModes.length <= 1, 'Choose one native feed source')
   assert.ok(!options['local-catalog'] || diagnostic, 'The qualification feed defines its own schema')
   assert.ok(id === 'runner' || native, 'This product qualification requires a running Suite lifecycle')
+  assert.ok(id !== 'conductor' || options['ir-cli'], 'Conductor qualification requires the pinned --ir-cli')
   for (const name of ['runtime', 'old-artifact', 'new-archive', 'new-sha256', 'work', 'report']) assert.ok(options[name], 'Required: --' + name)
   assert.ok(!options.scope || ['private', 'shared'].includes(options.scope), 'Choose private or shared scope')
   const shared = options.scope === 'shared'
@@ -134,7 +137,7 @@ export async function qualifyProductEngine(options) {
   else for (const name of ['manifest.json', 'python', 'products']) await cp(join(source, name), join(root, name), { recursive: true, verbatimSymlinks: true, mode: constants.COPYFILE_FICLONE })
   if (!native) await cp(join(own, 'product-update-artifact.py'), join(root, 'product-update-artifact.py'))
   const coordinator = await import(pathToFileURL(join(native ? root : own, 'product-updates.mjs')).href)
-  const { productUpdateAction, productUpdateState, currentProductUpdatePlan } = coordinator
+  const { productUpdateAction, productUpdateState, currentProductUpdatePlan, productEngine } = coordinator
   const manifest = JSON.parse(await readFile(join(root, 'manifest.json'), 'utf8'))
   assert.match(manifest.build, /^[a-f0-9]{64}$/)
   const pair = generateKeyPairSync('ed25519'), trust = { schema: 1, enabled: true, origin: 'https://downloads.aixand.org',
@@ -150,15 +153,26 @@ export async function qualifyProductEngine(options) {
   await mkdir(dirname(selected), { recursive: true }); await cp(oldArtifact, selected, { recursive: true })
   await mkdir(join(base, 'config'))
   await writeFile(productSelectionPath(base), JSON.stringify({ schema: 1, assemblies: { [id]: { manifestSha256: oldDigest, compatibleBuilds: [manifest.build] } } }))
+  if (id === 'conductor') await writeFile(join(base, 'config/automation.json'),
+    JSON.stringify({ schema: 1, irCli: await realpath(resolve(options['ir-cli'])) }))
   await saveInstallationPlan(root, config.input, base, shared ? 'shared' : 'isolated')
   const prefix = productLocation(root, config.input, base).prefix
   const { productCatalog } = await import('./products.mjs')
   const acceptedLicenses = productCatalog(root).assemblies.flatMap(row => row.licenses).map(row => row.sha256)
+  const receipt = () => readFile(join(prefix, 'installation-receipt.json'), 'utf8').then(JSON.parse)
+  let standalone
+  if (shared && id === 'conductor') {
+    await productEngine(config, ['install', '--artifact', oldArtifact, '--expected-sha256', oldDigest,
+      '--prefix', prefix, '--scope', 'shared', '--owner', 'user'])
+    standalone = (await receipt()).products.conductor
+    assert.equal((await execute(join(prefix, 'bin/conductor'), ['--version'])).stdout.trim(),
+      'conductor ' + oldManifest.products.conductor.version)
+  }
   console.log('Installing packaged products in a disposable workspace.')
   await installProducts(root, config.input, base, { acceptedLicenses })
-  const receipt = () => readFile(join(prefix, 'installation-receipt.json'), 'utf8').then(JSON.parse)
   assert.equal((await receipt()).products[selection].product.release, oldManifest.products[selection].release)
   const before = await receipt()
+  if (standalone) assert.deepEqual(before.products.conductor, standalone)
   await writeFile(join(base, 'history-marker'), 'keep history, settings and account state')
   const archive = resolve(options['new-archive']); assert.equal(await fileHash(archive), options['new-sha256'])
   const candidateBytes = await readFile(options['new-manifest'] ?? join(root, 'products/artifacts', id, 'release-manifest.json'))
@@ -233,6 +247,59 @@ export async function qualifyProductEngine(options) {
     await execute(python, ['-B', '-c', conversationProbe, phase, base],
       { env: config.env, timeout: 60000, windowsHide: true })
   }
+  let retainedWorkflow
+  const conductorData = async phase => {
+    if (id !== 'conductor') return
+    const selectedRuntime = config.conductorRoot
+    assert.equal(selectedRuntime, installedProductTools(root, config.input, base).conductorRoot)
+    const packaged = JSON.parse(await readFile(join(selectedRuntime, 'package.json'), 'utf8'))
+    assert.equal(packaged.version, phase === 'before' ? oldManifest.products[selection].version : next.version)
+    const automation = (operation, input) => {
+      const { program, args, env } = automationCommand(config, 'automation', [operation], config.env)
+      return JSON.parse(execFileSync(program, args, { env, input: JSON.stringify(input), encoding: 'utf8', timeout: 20_000 }))
+    }
+    const { env } = automationCommand(config, 'automation', ['check'], config.env)
+    const { openLocalWorkflowDefinitions } = await import(pathToFileURL(join(selectedRuntime, 'packages/workflow/definitions/dist/local.js')))
+    const definitions = openLocalWorkflowDefinitions({ directory: env.CONDUCTOR_WORKFLOW_DEFINITIONS_HOME,
+      scope: env.CONDUCTOR_WORKFLOW_SCOPE, irCliPath: env.CONDUCTOR_IR_CLI })
+    const marker = 'CONDUCTOR_PRODUCT_WORKFLOW_OK'
+    const source = JSON.stringify({ name: 'conductor_product_update', ir_version: '0.1', inputs: {},
+      body: { kind: 'sequence', steps: [] },
+      outputs: { value: { type: { kind: 'string' }, value: { kind: 'literal', value: marker } } } })
+    let reference
+    try { ({ reference } = await definitions.publish({ definitionId: 'conductor-product-qualification', source })) }
+    finally { definitions.close() }
+    const inspect = id => automation('inspect', { id })
+    const resultOf = occurrence => {
+      const db = new DatabaseSync(join(env.WORKFLOW_RUNNER_HOME, 'jobs.sqlite3'), { readOnly: true })
+      try {
+        const job = db.prepare('SELECT state, payload FROM jobs WHERE id = ?').get(occurrence.receipt.reference.jobId)
+        assert.equal(job?.state, 'completed')
+        assert.deepEqual(JSON.parse(job.payload).result, { value: marker })
+      } finally { db.close() }
+    }
+    if (retainedWorkflow) {
+      assert.deepEqual(inspect(retainedWorkflow.schedule.id), retainedWorkflow)
+      resultOf(retainedWorkflow.occurrences[0])
+    }
+    const schedule = automation('create', { key: 'product-qualification-' + phase, timing: { at: Date.now() + 1000 },
+      target: { kind: 'workflow', reference: reference.definitionId, input: { definition: reference, inputs: {} } } })
+    for (let attempt = 0; attempt < 45; attempt++) {
+      const view = inspect(schedule.id)
+      assert.ok(view.occurrences.length <= 1)
+      const occurrence = view.occurrences[0]
+      if (occurrence?.ownerState === 'settled') {
+        assert.equal(view.schedule.nextDue, null)
+        assert.equal(occurrence.receipt.state, 'completed')
+        resultOf(occurrence)
+        if (phase === 'before') retainedWorkflow = view
+        return
+      }
+      assert.ok(!occurrence || !['failed', 'skipped'].includes(occurrence.state), JSON.stringify(occurrence))
+      await delay(500)
+    }
+    throw new Error('Conductor did not finish the scheduled qualification workflow')
+  }
   try {
     if (native) {
       nativeLifecycle = await import(pathToFileURL(join(root, 'runtime.mjs')).href)
@@ -264,6 +331,7 @@ export async function qualifyProductEngine(options) {
       await carrierData('before')
       await agentManagerData('before')
       await conversationManagerData('before')
+      await conductorData('before')
     }
     if (diagnostic) {
       compatible = false
@@ -308,6 +376,7 @@ export async function qualifyProductEngine(options) {
       await carrierData('after')
       await agentManagerData('after')
       await conversationManagerData('after')
+      await conductorData('after')
     } else {
       const job = JSON.parse(await readFile(jobFile, 'utf8'))
       await runProductUpdateWorker(config, { ...job, path: jobFile }, { ...dependencies, outsideLifecycle: true })
@@ -342,6 +411,8 @@ export async function qualifyProductEngine(options) {
         ...(id === 'carrier' ? { carrierMessagesRetained: true, carrierDelivery: true } : {}),
         ...(id === 'agent-manager' ? { agentProfilesRetained: true, agentProfileCreation: true } : {}),
         ...(id === 'conversation-manager' ? { conversationHistoryRetained: true, offlineConversation: true } : {}),
+        ...(id === 'conductor' ? { conductorRuntimeSelected: true, workflowReceiptsRetained: true, workflowAfterRestart: true } : {}),
+        ...(standalone ? { sharedStandaloneReuse: true } : {}),
         selectedRepair: true, dataRetained: true, softwareRemoved: true },
       scope: nativeLifecycle ? 'Packaged native runtime, authenticated HTTP API, external worker and actual Server restart. '
         + (options['hosted-feed'] ? 'Hosted signed feed and archive.' : 'Local feed and archive transport.')
@@ -354,7 +425,7 @@ export async function qualifyProductEngine(options) {
   }
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const names = ['runtime', 'old-artifact', 'new-archive', 'new-sha256', 'work', 'report', 'native-feed', 'scope', 'product', 'new-manifest']
+  const names = ['runtime', 'old-artifact', 'new-archive', 'new-sha256', 'work', 'report', 'native-feed', 'scope', 'product', 'new-manifest', 'ir-cli']
   const flags = ['local-native', 'local-catalog', 'hosted-feed']
   try {
     const { values } = parseArgs({ options: {

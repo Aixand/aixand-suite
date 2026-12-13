@@ -45,6 +45,11 @@ async function prepare(descriptor, privateKeyFile, output, temporary, { python =
       must(proof.checks.httpPlanAndInstall === true && proof.checks.carrierMessagesRetained === true
         && proof.checks.carrierDelivery === true, 'Carrier qualification must verify retained messages and delivery after restart.')
     }
+    if (item.id === 'conductor') {
+      must(proof.checks.httpPlanAndInstall === true && proof.checks.conductorRuntimeSelected === true
+        && proof.checks.workflowReceiptsRetained === true && proof.checks.workflowAfterRestart === true,
+      'Conductor qualification must verify native runtime selection and workflow recovery.')
+    }
     const file = resolve(item.file), sha256 = await digest(file)
     must(schema === 1 && item.id !== 'carrier' && proof.archiveSha256 === undefined || proof.archiveSha256 === sha256,
       'Qualification does not identify the product archive bytes.')

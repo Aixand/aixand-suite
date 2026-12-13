@@ -219,10 +219,10 @@
       "version": "0.1.0b0"
     },
     "aixand-conversation-manager": {
-      "filename": "aixand_conversation_manager-0.1.0b0-py3-none-any.whl",
-      "sha256": "9ff5a45e9aadf253fa9593ecabcb01390b3b15ca198811f0c22fdbe4b6b098b8",
-      "url": "https://files.pythonhosted.org/packages/f5/bc/dad36bca6ddfc0a79ed79e4a03697629bd6071af2aae61c82ca1a71f258b/aixand_conversation_manager-0.1.0b0-py3-none-any.whl",
-      "version": "0.1.0b0"
+      "filename": "aixand_conversation_manager-0.1.2b0-py3-none-any.whl",
+      "sha256": "50d07b9600a856aa6a885048067e026a671a5cd52278579d501ee4034a284414",
+      "url": "https://files.pythonhosted.org/packages/c8/9c/b86640b80f8c1f3888786c5dfea52eee5a6f859e6a979e20c0a20ffe944b/aixand_conversation_manager-0.1.2b0-py3-none-any.whl",
+      "version": "0.1.2b0"
     },
     "aixand-lib-filesystem": {
       "filename": "aixand_lib_filesystem-0.1.0b0-py3-none-any.whl",

@@ -8,7 +8,7 @@ import { stdin, stdout } from 'node:process'
 import { dirname, join, resolve, isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
-import { configuration, start, status, stop, doctor } from './runtime.mjs'
+import { configuration, start, status, stop, doctor, runAutomation } from './runtime.mjs'
 import { productStatus, productCommands } from './products.mjs'
 import { startup } from './server-startup.mjs'
 import { choose, confirm, color } from './terminal-ui.mjs'
@@ -33,7 +33,9 @@ Usage: aixand-server COMMAND [OPTIONS]
   startup enable|disable|status  Manage automatic startup after user login
   run                   Run attached; Ctrl+C stops this instance
   start | stop | status Manage background services
-  logs [server|runner|carrier] [UC LOG OPTIONS]
+  logs [server|runner|carrier|automation] [UC LOG OPTIONS]
+  automation COMMAND    Manage schedules in an opted-in workspace
+  work COMMAND          Manage work dispatch in an opted-in workspace
   doctor                Check installed runtime dependencies
   providers [AGENT ARGS] Run Agent Manager in this workspace
   password              Recover the workspace password locally
@@ -359,6 +361,45 @@ export async function componentUpdate(config, options, invoke = (action, request
   return invoke('install', { confirmed: true, revision: plan.revision, restartConsent, acceptedLicenses })
 }
 
+export async function runAttached(prepare, lifecycle = { start, status, stop }) {
+  const shutdown = new AbortController()
+  const requestStop = () => shutdown.abort()
+  process.on('SIGINT', requestStop)
+  process.on('SIGTERM', requestStop)
+  try {
+    const config = await prepare()
+    if (shutdown.signal.aborted) return { stopped: true, dataDirectory: config.base }
+    await lifecycle.start(config)
+    console.log('Aixand Server running at ' + config.address + '. Ctrl+C stops this instance.')
+    let result
+    try {
+      while (!shutdown.signal.aborted) {
+        try {
+          await delay(1000, undefined, { signal: shutdown.signal })
+        } catch (error) {
+          if (error.name !== 'AbortError') throw error
+          break
+        }
+        if ((await lifecycle.status(config)).services.every(item => item.state === 'stopped')) break
+      }
+    } finally {
+      // Keep the handlers installed until runtime.stop has released its locks.
+      result = await lifecycle.stop(config)
+    }
+    return result
+  } finally {
+    process.off('SIGINT', requestStop)
+    process.off('SIGTERM', requestStop)
+  }
+}
+
+async function prepareRun(config, options) {
+  const selected = await chooseInstallation(config, options)
+  if (selected.selection.bootstrapping) throw new Error('Run aixand-server setup to install the required independent tools first.')
+  if (!(await auth('status', selected, true)).configured) throw new Error('Run aixand-server setup to create the workspace password first.')
+  return selected
+}
+
 export async function main(args = process.argv.slice(2)) {
   let [command, ...rest] = args
   if (!command) {
@@ -372,7 +413,14 @@ export async function main(args = process.argv.slice(2)) {
   if (command === 'exit') return
   if (['help', '--help', '-h'].includes(command)) { console.log(help(await serverVersion())); return }
   if (command === '--version') { console.log(await serverVersion()); return }
-  const options = parseOptions(rest), input = await instanceEnvironment()
+  const options = parseOptions(rest)
+  if (command === 'run') {
+    if (options.rest.length) throw new Error('Unknown arguments: ' + options.rest.join(' '))
+    const result = await runAttached(async () => prepareRun(configuration(root, await instanceEnvironment()), options))
+    console.log(JSON.stringify(result, null, options.json ? 0 : 2))
+    return
+  }
+  const input = await instanceEnvironment()
   let config = configuration(root, input)
   if (command === 'update') {
     const result = await componentUpdate(config, options)
@@ -409,14 +457,16 @@ export async function main(args = process.argv.slice(2)) {
     return configureInstallation(resolve(root, '..'), options)
   }
   if (command === 'providers') return runtime(['exec', 'agent', ...rest], input, false)
+  if (command === 'automation' || command === 'work') return runAutomation(config, command, rest)
   if (command === 'startup') {
     if (options.rest.length > 1) throw new Error('Choose one startup operation: status, enable or disable.')
     console.log(JSON.stringify(await startup(config, options.rest[0] || 'status'), null, options.json ? 0 : 2)); return
   }
   if (command === 'logs') {
     const name = options.rest.shift() || 'server'
-    if (!['server', 'runner', 'carrier'].includes(name)) throw new Error('Choose server, runner, or carrier logs.')
-    return runtime(['exec', 'uc', 'logs', config.serviceNames[['carrier', 'runner', 'server'].indexOf(name)], ...options.rest], input, false)
+    const names = { carrier: config.serviceNames[0], runner: config.serviceNames[1], server: config.serviceNames[2], automation: config.automationName }
+    if (!Object.hasOwn(names, name)) throw new Error('Choose server, runner, carrier, or automation logs.')
+    return runtime(['exec', 'uc', 'logs', names[name], ...options.rest], input, false)
   }
   if (options.rest.length) throw new Error('Unknown arguments: ' + options.rest.join(' '))
   let result
@@ -440,27 +490,8 @@ export async function main(args = process.argv.slice(2)) {
   }
   if (command === 'password') return auth('recover', config)
   if (command === 'reset' || command === 'uninstall') return cleanup(config, options, command)
-  if (command === 'start' || command === 'run') {
-    config = await chooseInstallation(config, options)
-    if (config.selection.bootstrapping) throw new Error('Run aixand-server setup to install the required independent tools first.')
-    if (!(await auth('status', config, true)).configured) throw new Error('Run aixand-server setup to create the workspace password first.')
-    result = await start(config)
-    if (command === 'run') {
-      console.log(`Aixand Server running at ${config.address}. Ctrl+C stops this instance.`)
-      await new Promise(resolveSignal => {
-        let checking = false
-        const finish = () => { clearInterval(timer); process.off('SIGINT', finish); process.off('SIGTERM', finish); resolveSignal() }
-        const timer = setInterval(async () => {
-          if (checking) return
-          checking = true
-          try { if ((await status(config)).services.every(item => item.state === 'stopped')) finish() }
-          finally { checking = false }
-        }, 1000)
-        process.once('SIGINT', finish); process.once('SIGTERM', finish)
-      })
-      result = await stop(config)
-    }
-  } else if (command === 'stop') result = await stop(config)
+  if (command === 'start') result = await start(await prepareRun(config, options))
+  else if (command === 'stop') result = await stop(config)
   else if (command === 'status') result = await status(config)
   else if (command === 'doctor') result = await doctor(config)
   else throw new Error(help)

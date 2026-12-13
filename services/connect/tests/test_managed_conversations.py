@@ -115,6 +115,12 @@ class ManagedConversationTests(unittest.IsolatedAsyncioTestCase):
     def op(self):
         return "suite-send:" + str(uuid.uuid4())
 
+    async def test_expected_environment_guards_remote_profile_selection(self):
+        with self.assertRaisesRegex(ConversationError, "expected environment"):
+            await self.create(expectedEnvironmentId="a-different-environment")
+        self.assertEqual(self.launches, [])
+        self.assertEqual((await self.create(expectedEnvironmentId="original-env"))["environmentId"], "original-env")
+
     async def test_remove_authorization_stops_only_the_owned_worker(self):
         from aixand_connect.credential_profiles import close_grant_chats
 
