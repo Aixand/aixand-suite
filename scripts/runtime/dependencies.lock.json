@@ -3,29 +3,29 @@
     "agent-manager": {
       "assets": {
         "linux-arm64-gnu": {
-          "filename": "aixand-agent-manager-0.1.3-beta.1-linux-arm64-gnu.tar.gz",
-          "sha256": "64d0bdec6a247867221af82357e6bbb30d89f947ba06df2d3e5339e67374cc38",
-          "url": "https://github.com/Aixand/manager-suite/releases/download/aixand-agent-manager/v0.1.3-beta.1/aixand-agent-manager-0.1.3-beta.1-linux-arm64-gnu.tar.gz"
+          "filename": "aixand-agent-manager-0.1.3-beta.2-linux-arm64-gnu.tar.gz",
+          "sha256": "34dd5219bc85fc9476e15bdbb34b37a68d1c866cf73da5c87f2e3ba9d1abfbbd",
+          "url": "https://github.com/Aixand/manager-suite/releases/download/aixand-agent-manager/v0.1.3-beta.2/aixand-agent-manager-0.1.3-beta.2-linux-arm64-gnu.tar.gz"
         },
         "linux-x86_64-gnu": {
-          "filename": "aixand-agent-manager-0.1.3-beta.1-linux-x86_64-gnu.tar.gz",
-          "sha256": "2643d3c3c0e765d92d87848b70d7b64512536bfda56a41cd9111b535ce674343",
-          "url": "https://github.com/Aixand/manager-suite/releases/download/aixand-agent-manager/v0.1.3-beta.1/aixand-agent-manager-0.1.3-beta.1-linux-x86_64-gnu.tar.gz"
+          "filename": "aixand-agent-manager-0.1.3-beta.2-linux-x86_64-gnu.tar.gz",
+          "sha256": "46d825949588a7c7240422b580729d6ea36b584e4e0f0381803d715fca866525",
+          "url": "https://github.com/Aixand/manager-suite/releases/download/aixand-agent-manager/v0.1.3-beta.2/aixand-agent-manager-0.1.3-beta.2-linux-x86_64-gnu.tar.gz"
         },
         "macos-arm64": {
-          "filename": "aixand-agent-manager-0.1.3-beta.1-macos-arm64.tar.gz",
-          "sha256": "af3f52dc48442b84c12f92282c81be4a8c0a4184996a7667710f855783104231",
-          "url": "https://github.com/Aixand/manager-suite/releases/download/aixand-agent-manager/v0.1.3-beta.1/aixand-agent-manager-0.1.3-beta.1-macos-arm64.tar.gz"
+          "filename": "aixand-agent-manager-0.1.3-beta.2-macos-arm64.tar.gz",
+          "sha256": "80396b10f08bfe168db8d2a4e56235b81924471a01854c3a86ee272587ad098d",
+          "url": "https://github.com/Aixand/manager-suite/releases/download/aixand-agent-manager/v0.1.3-beta.2/aixand-agent-manager-0.1.3-beta.2-macos-arm64.tar.gz"
         },
         "windows-x86_64-msvc": {
-          "filename": "aixand-agent-manager-0.1.3-beta.1-windows-x86_64-msvc.zip",
-          "sha256": "2678000a24e22477f0739dff6c8dd0655301692e6c1779b2a7d07f0957cea673",
-          "url": "https://github.com/Aixand/manager-suite/releases/download/aixand-agent-manager/v0.1.3-beta.1/aixand-agent-manager-0.1.3-beta.1-windows-x86_64-msvc.zip"
+          "filename": "aixand-agent-manager-0.1.3-beta.2-windows-x86_64-msvc.zip",
+          "sha256": "6ea69298a1ad3de117aff34ddd9e0d8f2b44046d85c905fa731d0bfdef3b1c59",
+          "url": "https://github.com/Aixand/manager-suite/releases/download/aixand-agent-manager/v0.1.3-beta.2/aixand-agent-manager-0.1.3-beta.2-windows-x86_64-msvc.zip"
         }
       },
       "product": "manager-suite/agent-manager",
       "repository": "Aixand/manager-suite",
-      "tag": "aixand-agent-manager/v0.1.3-beta.1"
+      "tag": "aixand-agent-manager/v0.1.3-beta.2"
     },
     "carrier": {
       "assets": {
@@ -57,29 +57,29 @@
     "conversation-manager": {
       "assets": {
         "linux-arm64-gnu": {
-          "filename": "aixand-conversation-manager-0.1.2-beta-linux-arm64-gnu.tar.gz",
-          "sha256": "06b05078829b34b23aea0bdc1ba62328a360ac1170b18e752b13daa90566958e",
-          "url": "https://github.com/Aixand/manager-suite/releases/download/aixand-conversation-manager/v0.1.2-beta/aixand-conversation-manager-0.1.2-beta-linux-arm64-gnu.tar.gz"
+          "filename": "aixand-conversation-manager-0.1.3-beta.1-linux-arm64-gnu.tar.gz",
+          "sha256": "f0b3ffcf406a0f3df8a288b2d06223f605bf50b553cfa6d8eb03634885eb2bff",
+          "url": "https://github.com/Aixand/manager-suite/releases/download/aixand-conversation-manager/v0.1.3-beta.1/aixand-conversation-manager-0.1.3-beta.1-linux-arm64-gnu.tar.gz"
         },
         "linux-x86_64-gnu": {
-          "filename": "aixand-conversation-manager-0.1.2-beta-linux-x86_64-gnu.tar.gz",
-          "sha256": "1adba52c93ee28f850edd84ccb6ff7c152242af43183e1ed89f43425bde128e3",
-          "url": "https://github.com/Aixand/manager-suite/releases/download/aixand-conversation-manager/v0.1.2-beta/aixand-conversation-manager-0.1.2-beta-linux-x86_64-gnu.tar.gz"
+          "filename": "aixand-conversation-manager-0.1.3-beta.1-linux-x86_64-gnu.tar.gz",
+          "sha256": "1bae0ba846d5c5a675e398780f25ccbddd91f4ab0eeb167bd9a2b38c79b79600",
+          "url": "https://github.com/Aixand/manager-suite/releases/download/aixand-conversation-manager/v0.1.3-beta.1/aixand-conversation-manager-0.1.3-beta.1-linux-x86_64-gnu.tar.gz"
         },
         "macos-arm64": {
-          "filename": "aixand-conversation-manager-0.1.2-beta-macos-arm64.tar.gz",
-          "sha256": "d7c737d26fdda11b7ff3fa8802664fa8faf90560ba9b2d3cd1532a51e88ad3aa",
-          "url": "https://github.com/Aixand/manager-suite/releases/download/aixand-conversation-manager/v0.1.2-beta/aixand-conversation-manager-0.1.2-beta-macos-arm64.tar.gz"
+          "filename": "aixand-conversation-manager-0.1.3-beta.1-macos-arm64.tar.gz",
+          "sha256": "0dd62192b24b16ebda1cbcacb60662233366877d68f2cc081d6ed52bed32dd43",
+          "url": "https://github.com/Aixand/manager-suite/releases/download/aixand-conversation-manager/v0.1.3-beta.1/aixand-conversation-manager-0.1.3-beta.1-macos-arm64.tar.gz"
         },
         "windows-x86_64-msvc": {
-          "filename": "aixand-conversation-manager-0.1.2-beta-windows-x86_64-msvc.zip",
-          "sha256": "b4c772e7245d1e4ced009736891a5ba2a6cabbff5697651a802a289414afdaa2",
-          "url": "https://github.com/Aixand/manager-suite/releases/download/aixand-conversation-manager/v0.1.2-beta/aixand-conversation-manager-0.1.2-beta-windows-x86_64-msvc.zip"
+          "filename": "aixand-conversation-manager-0.1.3-beta.1-windows-x86_64-msvc.zip",
+          "sha256": "444f6429a164d6646610dea38b521c070be42eafb7793e82c4f693c0d5570f84",
+          "url": "https://github.com/Aixand/manager-suite/releases/download/aixand-conversation-manager/v0.1.3-beta.1/aixand-conversation-manager-0.1.3-beta.1-windows-x86_64-msvc.zip"
         }
       },
       "product": "manager-suite/conversation-manager",
       "repository": "Aixand/manager-suite",
-      "tag": "aixand-conversation-manager/v0.1.2-beta"
+      "tag": "aixand-conversation-manager/v0.1.3-beta.1"
     },
     "mcp-manager": {
       "assets": {
@@ -207,10 +207,10 @@
   },
   "python": {
     "aixand-agent-manager": {
-      "filename": "aixand_agent_manager-0.1.0b0-py3-none-any.whl",
-      "sha256": "dba20df1f8a9f8029fd589aa874117d578478c9db367dc452f3d7752055e62d7",
-      "url": "https://files.pythonhosted.org/packages/d4/06/ab8d2865e946e51ae89ee7f45494daf3355e34c658b500ba59ad3f9b2ee7/aixand_agent_manager-0.1.0b0-py3-none-any.whl",
-      "version": "0.1.0b0"
+      "filename": "aixand_agent_manager-0.1.3b2-py3-none-any.whl",
+      "sha256": "66b56fe9c38749c7c0838e61b985634e3d78314e6d4f1b990c1830df1efb5a85",
+      "url": "https://files.pythonhosted.org/packages/5c/db/8299ad95a8115ba7f64b216a67987643d3f78e7705889f2a73b69056805c/aixand_agent_manager-0.1.3b2-py3-none-any.whl",
+      "version": "0.1.3b2"
     },
     "aixand-carrier-mcp": {
       "filename": "aixand_carrier_mcp-0.1.0b0-py3-none-any.whl",
@@ -219,10 +219,10 @@
       "version": "0.1.0b0"
     },
     "aixand-conversation-manager": {
-      "filename": "aixand_conversation_manager-0.1.0b0-py3-none-any.whl",
-      "sha256": "9ff5a45e9aadf253fa9593ecabcb01390b3b15ca198811f0c22fdbe4b6b098b8",
-      "url": "https://files.pythonhosted.org/packages/f5/bc/dad36bca6ddfc0a79ed79e4a03697629bd6071af2aae61c82ca1a71f258b/aixand_conversation_manager-0.1.0b0-py3-none-any.whl",
-      "version": "0.1.0b0"
+      "filename": "aixand_conversation_manager-0.1.3b1-py3-none-any.whl",
+      "sha256": "5bf96be92b91fc9a5a71f5b66632be12ed2dac33847aebc3ae3c7a0d51c34414",
+      "url": "https://files.pythonhosted.org/packages/4a/a1/16cb2387c6cab3e3ea5ffb686dcadb83972e2ccee2bf953e65cc48dd009d/aixand_conversation_manager-0.1.3b1-py3-none-any.whl",
+      "version": "0.1.3b1"
     },
     "aixand-lib-filesystem": {
       "filename": "aixand_lib_filesystem-0.1.0b0-py3-none-any.whl",
