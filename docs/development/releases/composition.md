@@ -68,7 +68,12 @@ the existing updater; composition preparation never changes an installed app.
 
 ### Include managed Connect downloads
 
-Place the reviewed Linux x86-64, macOS arm64, and Windows x86-64 archives
+For a cold build, select **include-managed-connect** in the native installer
+workflow. It builds and checks the three managed downloads on their native
+targets using pinned Python wheels. The Suite and Server installers include
+those same archives.
+
+For offline assembly, place the reviewed Linux x86-64, macOS arm64, and Windows x86-64 archives
 together with their `SHA256SUMS`, then stage Connect with the current checkout.
 The stager checks each archive's hash, target, and Connect version.
 

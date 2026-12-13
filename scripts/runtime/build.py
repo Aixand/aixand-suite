@@ -74,14 +74,10 @@ def finish(args, manifest):
     run(sys.executable, SUITE/'services/connect/build_companion.py', RUNTIME/'connect/companion.pyz')
     if args.conductor_runtime:
         stage_conductor(args.conductor_runtime, RUNTIME/'conductor')
-    if args.managed_connect_archives:
-        sys.path.insert(0, str(SUITE/'scripts/release'))
-        from connect_payload import stage_managed
-        # A native Suite build can include independently qualified companion
-        # versions. Component releases pass an exact version to the stager.
-        stage_managed(args.managed_connect_archives, RUNTIME/'connect', None)
     target = ('macos-' if sys.platform == 'darwin' else 'linux-') + ('arm64' if platform.machine() in ('arm64', 'aarch64') else 'x86_64') + ('' if sys.platform == 'darwin' else '-gnu')
-    run(sys.executable, SUITE/'scripts/release/baseline.py', SUITE, RUNTIME, manifest['role'], target)
+    connect_input = (['--managed-connect-archives', args.managed_connect_archives]
+                     if args.managed_connect_archives else [])
+    run(sys.executable, SUITE/'scripts/release/baseline.py', SUITE, RUNTIME, manifest['role'], target, *connect_input)
     component_versions = json.loads(run(sys.executable, SUITE/'scripts/release/components.py', 'list', capture=True))
     manifest['componentVersions'] = {name: value['version'] for name, value in component_versions.items()}
     commands = PUBLIC_COMMANDS + (['aixand-vox', 'aixand-vox-prepare'] if manifest['features']['voice'] else [])

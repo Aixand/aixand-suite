@@ -84,9 +84,10 @@ def build(python_root, wheelhouse, output):
             raise ValueError(f'Provide one reviewed {name} wheel in the wheelhouse')
         required.append(str(matching[0]))
 
+    output = output.resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.managed-connect-', dir=output.parent) as staging:
-        bundle = Path(staging) / 'bundle'
+        bundle = Path(staging).resolve() / 'bundle'
         private_python = bundle / 'python'
         shutil.copytree(python_root, private_python, symlinks=True,
                         ignore=shutil.ignore_patterns('site-packages', '__pycache__', '*.pyc'))

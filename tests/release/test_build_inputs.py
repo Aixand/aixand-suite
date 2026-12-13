@@ -56,6 +56,9 @@ class BuildInputTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'version or target'):
                 stage_managed(root, root / 'rejected', '0.1.0-alpha.2')
             self.assertEqual(list((root / 'rejected').iterdir()), [])
+            with self.assertRaisesRegex(ValueError, 'requires installable managed Connect downloads'):
+                stage_managed(root, root / 'missing-installer', '0.1.0-alpha.3', require_installers=True)
+            self.assertEqual(list((root / 'missing-installer').iterdir()), [])
             stage_managed(root, root / 'native-bundled', None)
             self.assertEqual({name: digest_file(root / 'native-bundled' / name) for name in receipts}, receipts)
 

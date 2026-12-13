@@ -52,9 +52,10 @@ class ClientPackageTests(unittest.TestCase):
             bundle = native / ('bundle/nsis' if os.name == 'nt' else 'bundle/deb')
             bundle.mkdir(parents=True)
             suffix = '.exe' if os.name == 'nt' else '.deb'
-            (bundle / ('aixand-client_0.2.0-beta_x64' + suffix)).write_bytes(b'installer')
+            target_name = 'x64-setup' if os.name == 'nt' else 'amd64'
+            (bundle / f'Aixand Client_0.2.0-beta_{target_name}{suffix}').write_bytes(b'installer')
             def compile_fixture(argv, **kwargs):
-                if 'desktop:build' not in argv:
+                if 'desktop:build' not in argv and 'build' not in argv:
                     return
                 env = kwargs['env']
                 metadata = {'schema': 1, 'product': 'aixand-client', 'version': env['AIXAND_CLIENT_VERSION'],
@@ -65,7 +66,7 @@ class ClientPackageTests(unittest.TestCase):
                 path = Path(env['AIXAND_CLIENT_UPDATE_METADATA'])
                 self.assertFalse(path.exists())
                 path.write_text(json.dumps(metadata))
-            with patch.dict(os.environ, {}, clear=True), patch('client_package.platform.system', return_value='Linux'), \
+            with patch.dict(os.environ, {}, clear=True), patch('client_package.platform.system', return_value='Windows' if os.name == 'nt' else 'Linux'), \
                     patch('client_package.platform.machine', return_value='x86_64'), \
                     patch('client_package.subprocess.run', side_effect=compile_fixture):
                 record = build(desktop, root / 'output', compile_frontend=False, native=native)

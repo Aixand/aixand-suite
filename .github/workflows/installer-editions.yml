@@ -17,6 +17,10 @@ on:
         description: Build the optional Vox runtime (requires separate voice qualification)
         type: boolean
         default: false
+      include-managed-connect:
+        description: Build and include the three native managed Connect downloads
+        type: boolean
+        default: false
       baseline-artifact-id:
         description: Optional trusted default-branch Actions artifact ID for warm frontend assembly
         type: string
@@ -38,6 +42,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       matrix: ${{ steps.select.outputs.matrix }}
+      all-targets: ${{ steps.select.outputs.all-targets }}
     steps:
       - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3
         with:
@@ -55,6 +60,7 @@ jobs:
           REF: ${{ github.ref }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           CLEAN_BUILD: ${{ inputs.clean-build }}
+          MANAGED_CONNECT: ${{ inputs.include-managed-connect }}
         run: |
           python -B scripts/check-release-versions.py
           python -B -m unittest discover -s apps/desktop/src-tauri/windows -p test_maintenance_update.py
@@ -67,17 +73,56 @@ jobs:
           if target and target != 'all' and target not in TARGETS:
               raise SystemExit('Unsupported target')
           if os.environ['BASELINE'] and os.environ['CLEAN_BUILD'] != 'true':
+              if os.environ['MANAGED_CONNECT'] == 'true':
+                  raise SystemExit('Managed Connect downloads require a cold build')
               if target in ('', 'all'):
                   raise SystemExit('Warm assembly requires one exact target for its pinned baseline')
               if os.environ['EVENT'] != 'workflow_dispatch' or os.environ['REF'] != 'refs/heads/' + os.environ['DEFAULT_BRANCH']:
                   raise SystemExit('Warm assembly must run manually on the trusted default branch')
-          rows = [{'os': host, 'target': name} for name, host in TARGETS.items() if target in ('', 'all', name)]
+          rows = [{'os': host, 'target': name} for name, host in TARGETS.items()]
+          selected = [row for row in rows if target in ('', 'all', row['target'])]
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
-              output.write('matrix=' + json.dumps({'include': rows}) + '\n')
+              output.write('matrix=' + json.dumps({'include': selected}) + '\n')
+              output.write('all-targets=' + json.dumps({'include': rows}) + '\n')
           PYTHON
-  native:
+  managed-connect:
     needs: select
-    if: inputs.baseline-artifact-id == '' || inputs.clean-build == true
+    if: inputs.include-managed-connect == true
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.select.outputs.all-targets) }}
+    runs-on: ${{ matrix.target == 'macos-arm64' && 'macos-26' || matrix.os }}
+    steps:
+      - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
+        with:
+          python-version: '3.12.10'
+      - uses: astral-sh/setup-uv@eb1897b8dc4b5d5bfe39a428a8f2304605e0983c
+        with:
+          version: '0.12.7'
+          enable-cache: false
+      - name: Build and verify the native Connect installer
+        env:
+          TARGET: ${{ matrix.target }}
+          UV_LINK_MODE: copy
+        shell: bash
+        run: |
+          uv python install 3.12.14
+          python -B scripts/release/build-managed-connect.py --target "$TARGET" --output build/connect
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: managed-connect-${{ matrix.target }}
+          path: build/connect/
+          if-no-files-found: error
+  native:
+    needs: [select, managed-connect]
+    if: >-
+      ${{ !cancelled() && needs.select.result == 'success'
+          && (inputs.include-managed-connect != true || needs.managed-connect.result == 'success')
+          && (inputs.baseline-artifact-id == '' || inputs.clean-build == true) }}
     timeout-minutes: 120
     strategy:
       fail-fast: false
@@ -143,6 +188,27 @@ jobs:
           restore-keys: |
             native-compiler-v1-${{ matrix.target }}-rust1.95.0-${{ hashFiles('aixand-suite/**/Cargo.lock') }}-
             native-compiler-v1-${{ matrix.target }}-rust1.95.0-
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: inputs.include-managed-connect == true
+        with:
+          pattern: managed-connect-*
+          path: aixand-suite/build/managed-connect
+          merge-multiple: true
+      - name: Pin the managed Connect inputs in the application build
+        if: inputs.include-managed-connect == true
+        shell: bash
+        run: |
+          python -B - <<'PYTHON'
+          import os, sys
+          from pathlib import Path
+          sys.path.insert(0, 'scripts/release')
+          from connect_payload import MANAGED, digest_file
+          directory = Path('build/managed-connect').resolve()
+          (directory / 'SHA256SUMS').write_text(''.join(
+              f'{digest_file(directory / name)}  {name}\n' for name in MANAGED), encoding='ascii')
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as env:
+              env.write('AIXAND_MANAGED_CONNECT_BUNDLES=' + str(directory) + '\n')
+          PYTHON
       - if: runner.os == 'Linux'
         shell: bash
         run: |
