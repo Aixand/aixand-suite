@@ -14,7 +14,7 @@ test('runtime entry point returns JSON from desktop launch paths and stays idle 
   try {
     const root = join(temporary, 'runtime')
     await mkdir(root)
-    for (const name of ['activation.mjs', 'component-updates.mjs', 'component-update-worker.mjs', 'component-launcher.mjs', 'updates.mjs', 'runtime.mjs', 'package-model.mjs', 'setup.mjs', 'platform.mjs', 'products.mjs', 'product-selection.mjs', 'product-feed.mjs', 'uc-connections.mjs', 'installation-plan.mjs', 'component-inventory.mjs', 'terminal-ui.mjs', 'cleanup.mjs'])
+    for (const name of ['activation.mjs', 'component-updates.mjs', 'component-update-worker.mjs', 'component-launcher.mjs', 'updates.mjs', 'runtime.mjs', 'package-model.mjs', 'setup.mjs', 'platform.mjs', 'products.mjs', 'product-selection.mjs', 'product-feed.mjs', 'uc-connections.mjs', 'installation-plan.mjs', 'component-inventory.mjs', 'terminal-ui.mjs', 'cleanup.mjs', 'server-automation.mjs'])
       await copyFile(fileURLToPath(new URL(name, import.meta.url)), join(root, name))
     const env = { HOME: join(temporary, 'home'), USERPROFILE: join(temporary, 'home'), PATH: '',
       SystemRoot: process.env.SystemRoot, LOCALAPPDATA: join(temporary, 'home/AppData/Local'),

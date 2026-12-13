@@ -223,6 +223,7 @@ class CompletionReadStateTests(unittest.IsolatedAsyncioTestCase):
         self.store.fingerprints = {}
         self.store.locks = {}
         self.store.watch = Mock()
+        self.store.supervision = Mock(conversation_updates=AsyncMock(return_value=[]))
         self.store.output = self.events.append
         self.store.history = AsyncMock(return_value=[dict(id="reply", type="agentMessage", text="Finished")])
         self.outcome = "completed"
